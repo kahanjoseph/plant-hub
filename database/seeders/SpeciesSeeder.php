@@ -2,10 +2,9 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 use Illuminate\Database\Seeder;
 
-class PlantSpeciesSeeder extends Seeder
+class SpeciesSeeder extends Seeder
 {
     /**
      * Run the database seeds.

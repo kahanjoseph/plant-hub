@@ -2,13 +2,13 @@
 
 namespace Database\Factories;
 
-use App\Models\PlantPlantCultivar;
+use App\Models\Cultivar;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
 /**
- * @extends Factory<PlantPlantCultivar>
+ * @extends Factory<Cultivar>
  */
-class PlantPlantCultivarFactory extends Factory
+class CultivarFactory extends Factory
 {
     /**
      * Define the model's default state.

@@ -2,11 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\PlantSpecies;
-use App\Http\Requests\StorePlantSpeciesRequest;
-use App\Http\Requests\UpdatePlantSpeciesRequest;
+use App\Http\Requests\StoreFamilyRequest;
+use App\Http\Requests\UpdateFamilyRequest;
+use App\Models\Family;
 
-class PlantSpeciesController extends Controller
+class FamilyController extends Controller
 {
     /**
      * Display a listing of the resource.
@@ -27,7 +27,7 @@ class PlantSpeciesController extends Controller
     /**
      * Store a newly created resource in storage.
      */
-    public function store(StorePlantSpeciesRequest $request)
+    public function store(StoreFamilyRequest $request)
     {
         //
     }
@@ -35,7 +35,7 @@ class PlantSpeciesController extends Controller
     /**
      * Display the specified resource.
      */
-    public function show(PlantSpecies $plantSpecies)
+    public function show(Family $family)
     {
         //
     }
@@ -43,7 +43,7 @@ class PlantSpeciesController extends Controller
     /**
      * Show the form for editing the specified resource.
      */
-    public function edit(PlantSpecies $plantSpecies)
+    public function edit(Family $family)
     {
         //
     }
@@ -51,7 +51,7 @@ class PlantSpeciesController extends Controller
     /**
      * Update the specified resource in storage.
      */
-    public function update(UpdatePlantSpeciesRequest $request, PlantSpecies $plantSpecies)
+    public function update(UpdateFamilyRequest $request, Family $family)
     {
         //
     }
@@ -59,7 +59,7 @@ class PlantSpeciesController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(PlantSpecies $plantSpecies)
+    public function destroy(Family $family)
     {
         //
     }

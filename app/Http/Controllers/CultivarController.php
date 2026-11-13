@@ -2,11 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\PlantPlantCultivar;
-use App\Http\Requests\StorePlantPlantCultivarRequest;
-use App\Http\Requests\UpdatePlantPlantCultivarRequest;
+use App\Http\Requests\StoreCultivarRequest;
+use App\Http\Requests\UpdateCultivarRequest;
+use App\Models\Cultivar;
 
-class PlantPlantCultivarController extends Controller
+class CultivarController extends Controller
 {
     /**
      * Display a listing of the resource.
@@ -27,7 +27,7 @@ class PlantPlantCultivarController extends Controller
     /**
      * Store a newly created resource in storage.
      */
-    public function store(StorePlantPlantCultivarRequest $request)
+    public function store(StoreCultivarRequest $request)
     {
         //
     }
@@ -35,7 +35,7 @@ class PlantPlantCultivarController extends Controller
     /**
      * Display the specified resource.
      */
-    public function show(PlantPlantCultivar $plantPlantCultivar)
+    public function show(Cultivar $cultivar)
     {
         //
     }
@@ -43,7 +43,7 @@ class PlantPlantCultivarController extends Controller
     /**
      * Show the form for editing the specified resource.
      */
-    public function edit(PlantPlantCultivar $plantPlantCultivar)
+    public function edit(Cultivar $cultivar)
     {
         //
     }
@@ -51,7 +51,7 @@ class PlantPlantCultivarController extends Controller
     /**
      * Update the specified resource in storage.
      */
-    public function update(UpdatePlantPlantCultivarRequest $request, PlantPlantCultivar $plantPlantCultivar)
+    public function update(UpdateCultivarRequest $request, Cultivar $cultivar)
     {
         //
     }
@@ -59,7 +59,7 @@ class PlantPlantCultivarController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(PlantPlantCultivar $plantPlantCultivar)
+    public function destroy(Cultivar $cultivar)
     {
         //
     }
