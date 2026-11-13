@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Plant;
 use App\Http\Requests\StorePlantRequest;
 use App\Http\Requests\UpdatePlantRequest;
+use Inertia\Inertia;
 
 class PlantController extends Controller
 {
@@ -13,7 +14,8 @@ class PlantController extends Controller
      */
     public function index()
     {
-        //
+        $plants = Plant::all();
+        return Inertia::render('plants/Index', ['plants' => $plants]);
     }
 
     /**
