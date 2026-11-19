@@ -12,6 +12,20 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: plants_test
+          POSTGRES_USER: plants_test
+          POSTGRES_PASSWORD: plants_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U plants_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout code
@@ -19,10 +33,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check deployment and benchmark scripts
+        run: |
+          for script in deploy/*.sh tests/Benchmarks/deer/*.sh; do
+            bash -n "$script"
+          done
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/plants-pycache" python3 -m py_compile \
+            app/Deer/detect.py deploy/*.py tests/Benchmarks/deer/*.py
+          python3 -B tests/Benchmarks/deer/replay.py --help
+
       - name: Setup PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
-          php-version: '8.3'
+          php-version: '8.4'
+          extensions: pdo_pgsql
           tools: composer:v2
           coverage: none
 
@@ -33,6 +57,15 @@ jobs:
 
       - name: Setup Application
         run: composer setup
+
+      - name: Check deer tracking on PostgreSQL
+        env:
+          DB_CONNECTION: pgsql
+          DB_HOST: 127.0.0.1
+          DB_DATABASE: plants_test
+          DB_USERNAME: plants_test
+          DB_PASSWORD: plants_test
+        run: php artisan test tests/Feature/DeerTrackerTest.php --compact
 
       - name: Run CI Checks
         run: composer ci:check

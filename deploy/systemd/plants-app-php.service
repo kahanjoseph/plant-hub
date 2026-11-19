@@ -1,0 +1,13 @@
+[Unit]
+Description=Plants Laravel PHP-FPM
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+RuntimeDirectory=plants-app
+ExecStart=/usr/sbin/php-fpm8.5 --fpm-config /etc/plants-app/php-fpm.conf --nodaemonize
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

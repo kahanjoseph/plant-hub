@@ -1,12 +1,23 @@
 <?php
 
+use App\Http\Controllers\DeerController;
+use App\Http\Controllers\PlantController;
 use Illuminate\Support\Facades\Route;
 
 Route::inertia('/', 'welcome')->name('home');
 
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::inertia('dashboard', 'dashboard')->name('dashboard');
-    Route::resource('plants', \App\Http\Controllers\PlantController::class);
+    Route::resource('plants', PlantController::class);
+
+    Route::prefix('deer')->name('deer.')->group(function (): void {
+        Route::get('/', [DeerController::class, 'index'])->name('index');
+        Route::get('/archive/{camera}', [DeerController::class, 'archive'])->name('archive');
+        Route::post('/sightings', [DeerController::class, 'store'])->name('store');
+        Route::patch('/sightings/{sighting}', [DeerController::class, 'review'])->name('review');
+        Route::get('/sightings/{sighting}/clip', [DeerController::class, 'clip'])->name('clip');
+        Route::delete('/sightings/{sighting}/clip', [DeerController::class, 'deleteClip'])->name('delete-clip');
+    });
 });
 
 require __DIR__.'/settings.php';

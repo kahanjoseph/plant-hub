@@ -1,0 +1,22 @@
+[Unit]
+Description=Plants deer detector
+After=plants-camera-recorder.service plants-app-web.service
+ConditionPathExists=/etc/plants-app/detector.env
+ConditionPathExists=/var/lib/plants-app/detector/benchmarked
+
+[Service]
+User=plants-app
+Group=plants-app
+WorkingDirectory=/var/lib/plants-app/detector
+Environment=HOME=/var/lib/plants-app
+EnvironmentFile=/etc/plants-app/detector.env
+ExecStart=/var/lib/plants-app/detector/venv/bin/python /opt/plants-app/app/Deer/detect.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+Nice=10
+CPUQuota=180%
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

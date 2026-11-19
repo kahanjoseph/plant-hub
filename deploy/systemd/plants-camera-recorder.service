@@ -1,0 +1,18 @@
+[Unit]
+Description=Camera 01 continuous recorder
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/plants-app/mediamtx.yml
+
+[Service]
+User=plants-app
+Group=plants-app
+WorkingDirectory=/var/lib/plants-app
+ExecStart=/opt/plants-app/bin/mediamtx /etc/plants-app/mediamtx.yml
+Restart=always
+RestartSec=2
+UMask=0027
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

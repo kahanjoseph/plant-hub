@@ -1,0 +1,15 @@
+[Unit]
+Description=Plants home-network HTTPS
+After=network-online.target plants-app-php.service
+Wants=network-online.target plants-app-php.service
+
+[Service]
+User=plants-app
+Group=plants-app
+Environment=XDG_DATA_HOME=/var/lib/plants-app/caddy
+ExecStart=/opt/plants-app/bin/caddy run --config /etc/plants-app/Caddyfile --adapter caddyfile
+Restart=on-failure
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

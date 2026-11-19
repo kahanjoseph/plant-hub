@@ -1,0 +1,73 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Jobs\SaveDeerClip;
+use App\Jobs\SendDeerAlert;
+use App\Models\DeerCamera;
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
+
+class DeerEventController extends Controller
+{
+    public function __invoke(Request $request): Response
+    {
+        $token = config('deer.ingest_token');
+
+        abort_unless(
+            in_array($request->server('REMOTE_ADDR'), ['127.0.0.1', '::1'], true)
+            && is_string($token) && $token !== ''
+            && hash_equals($token, $request->bearerToken() ?? ''),
+            403,
+        );
+
+        $data = $request->validate([
+            'camera' => ['required', 'string', 'max:100'],
+            'event_id' => ['required', 'uuid'],
+            'type' => ['required', 'in:start,end'],
+            'observed_at' => ['required', 'date'],
+            'confidence' => ['required_if:type,start', 'nullable', 'numeric', 'between:0,1'],
+        ]);
+
+        DB::transaction(function () use ($data): void {
+            $camera = DeerCamera::query()->where('stream_key', $data['camera'])->lockForUpdate()->firstOrFail();
+            $sighting = $camera->sightings()->where('event_id', $data['event_id'])->first();
+            $observedAt = CarbonImmutable::parse($data['observed_at'])->utc();
+
+            if ($data['type'] === 'start') {
+                if ($sighting !== null) {
+                    return;
+                }
+
+                $shouldAlert = config()->boolean('deer.telegram.enabled')
+                    && $observedAt->between(now()->subSeconds(10), now()->addSeconds(2));
+                $sighting = $camera->sightings()->create([
+                    'event_id' => $data['event_id'],
+                    'started_at' => $observedAt,
+                    'confidence' => $data['confidence'],
+                    'review_status' => 'unreviewed',
+                    'alert_status' => $shouldAlert ? 'pending' : 'skipped',
+                    'clip_status' => 'waiting',
+                ]);
+
+                if ($shouldAlert) {
+                    Bus::dispatch((new SendDeerAlert($sighting->id))->onConnection('database')->onQueue('deer-alerts')->beforeCommit());
+                }
+
+                return;
+            }
+
+            abort_if($sighting === null, 409, 'Sighting start has not arrived.');
+            if ($sighting->ended_at === null) {
+                abort_if($observedAt->lt($sighting->started_at), 422, 'Sighting end precedes its start.');
+                $sighting->update(['ended_at' => $observedAt, 'clip_status' => 'pending']);
+                SaveDeerClip::enqueue($sighting);
+            }
+        }, attempts: 3);
+
+        return response()->noContent();
+    }
+}

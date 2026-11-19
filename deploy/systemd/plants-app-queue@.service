@@ -1,0 +1,18 @@
+[Unit]
+Description=Plants worker for %i
+After=postgresql.service
+Wants=postgresql.service
+
+[Service]
+User=plants-app
+Group=plants-app
+WorkingDirectory=/opt/plants-app
+ExecStart=/usr/bin/php artisan queue:work database --queue=%i --sleep=1 --timeout=280 --no-interaction
+Restart=always
+RestartSec=2
+TimeoutStopSec=290
+Nice=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
