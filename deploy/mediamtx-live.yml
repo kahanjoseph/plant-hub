@@ -1,0 +1,16 @@
+rtsp: false
+rtmp: false
+hls: true
+hlsAddress: 127.0.0.1:18888
+hlsVariant: fmp4
+hlsSegmentCount: 4
+hlsSegmentDuration: 1s
+webrtc: false
+srt: false
+moq: false
+
+paths:
+  camera-01:
+    source: rtsp://127.0.0.1:18554/camera-01
+    rtspTransport: tcp
+    sourceOnDemand: true

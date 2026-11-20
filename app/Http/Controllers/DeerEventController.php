@@ -2,6 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Deer\CameraControls;
+use App\Deer\Deterrent;
+use App\Jobs\RunDeerDeterrent;
 use App\Jobs\SaveDeerClip;
 use App\Jobs\SendDeerAlert;
 use App\Models\DeerCamera;
@@ -55,6 +58,11 @@ class DeerEventController extends Controller
 
                 if ($shouldAlert) {
                     Bus::dispatch((new SendDeerAlert($sighting->id))->onConnection('database')->onQueue('deer-alerts')->beforeCommit());
+                }
+
+                $armed = Deterrent::armedSession();
+                if ($armed !== null && $camera->stream_key === CameraControls::STREAM_KEY && CameraControls::configured() && Deterrent::isFresh($observedAt)) {
+                    RunDeerDeterrent::enqueue($sighting, $armed);
                 }
 
                 return;

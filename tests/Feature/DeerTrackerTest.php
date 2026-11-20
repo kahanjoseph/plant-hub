@@ -6,9 +6,12 @@ use App\Models\DeerCamera;
 use App\Models\DeerSighting;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Process\FakeProcessResult;
+use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
 use Inertia\Testing\AssertableInertia;
 use Tests\TestCase;
@@ -36,6 +39,124 @@ it('allows verified accounts to access Deer by default and requires verification
         ->withoutVite()->get(route('deer.index'))
         ->assertInertia(fn (AssertableInertia $page) => $page
             ->component('deer/Index')->where('camera.id', $camera->id)->has('sightings.data', 1));
+});
+
+it('serves the live player and media only to verified accounts', function (): void {
+    $camera = DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    $playlist = route('deer.live', ['camera' => $camera, 'asset' => 'index.m3u8']);
+    $session = (string) Str::uuid();
+    Http::preventStrayRequests();
+    Http::fake([
+        'http://127.0.0.1:18888/camera-01/' => Http::response('<video></video>'),
+        'http://127.0.0.1:18888/camera-01/index.m3u8?cookieCheck=1' => Http::response('#EXTM3U'),
+        'http://127.0.0.1:18888/camera-01/video_seg0.mp4?session='.$session => Http::response('MP4'),
+    ]);
+
+    $this->get($playlist)->assertRedirect(route('login'));
+    $this->actingAs(User::factory()->unverified()->create())
+        ->get($playlist)->assertRedirect(route('verification.notice'));
+    Http::assertNothingSent();
+
+    $this->actingAs(User::factory()->create())
+        ->get(route('deer.live', ['camera' => $camera, 'asset' => 'player']))
+        ->assertOk()->assertHeader('X-Frame-Options', 'SAMEORIGIN')->assertSee('<video>', false);
+
+    $media = $this->get($playlist)->assertOk()->assertHeader('Content-Type', 'application/vnd.apple.mpegurl');
+    expect($media->headers->hasCacheControlDirective('no-store'))->toBeTrue();
+    $this->get(route('deer.live', ['camera' => $camera, 'asset' => 'video_seg0.mp4', 'session' => $session, 'ignored' => '1']))
+        ->assertOk()->assertHeader('Content-Type', 'video/mp4')->assertSee('MP4');
+    $this->get(route('deer.live', ['camera' => $camera, 'asset' => 'secrets.json']))->assertNotFound();
+    Http::assertSentCount(3);
+});
+
+it('reports a live relay outage without redirecting the browser upstream', function (): void {
+    $camera = DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    $playlist = route('deer.live', ['camera' => $camera, 'asset' => 'index.m3u8']);
+    Http::preventStrayRequests();
+    Http::fake(['http://127.0.0.1:18888/camera-01/index.m3u8?cookieCheck=1' => Http::failedConnection()]);
+
+    $this->actingAs(User::factory()->create())->get($playlist)->assertStatus(503);
+});
+
+it('serves a complete indexed archive segment with its byte length', function (): void {
+    $this->travelTo(now()->parse('2026-11-19 15:00:00 UTC'));
+    $camera = DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    $media = 'sample indexed MP4 bytes';
+    Http::preventStrayRequests();
+    Http::fake([
+        'http://127.0.0.1:19996/get?path=camera-01&start=2026-11-19T04%3A10%3A13.887155%2B00%3A00&duration=29.375&format=mp4' => Http::response($media),
+    ]);
+
+    $response = $this->actingAs(User::factory()->create())->get(route('deer.archive', [
+        'camera' => $camera,
+        'start' => '2026-11-19T04:10:13.887155Z',
+        'duration' => 29.375,
+    ]));
+
+    $response->assertOk()
+        ->assertHeader('Content-Type', 'video/mp4')
+        ->assertHeader('Content-Length', (string) strlen($media))
+        ->assertStreamedContent($media);
+    expect($response->headers->hasCacheControlDirective('no-store'))->toBeTrue();
+});
+
+it('reports an empty upstream archive segment as unavailable', function (): void {
+    $this->freezeTime();
+    $camera = DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    Http::preventStrayRequests();
+    Http::fake(['http://127.0.0.1:19996/get?*' => Http::response('')]);
+
+    $this->actingAs(User::factory()->create())->get(route('deer.archive', [
+        'camera' => $camera,
+        'start' => now()->subMinute()->toIso8601String(),
+    ]))->assertServiceUnavailable();
+});
+
+it('serves a private camera scan for a verified account', function (): void {
+    $this->travelTo(now()->parse('2026-11-19 15:00:00 UTC'));
+    $camera = DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    $media = 'sample keyframe-only MP4 bytes';
+    Process::fake(function (PendingProcess $process) use ($media): FakeProcessResult {
+        file_put_contents($process->command[array_key_last($process->command)], $media);
+
+        return Process::result();
+    });
+    $url = route('deer.archive', [
+        'camera' => $camera,
+        'start' => '2026-11-19T04:10:13.887155Z',
+        'duration' => 60,
+        'scan' => 1,
+    ]);
+
+    $this->get($url)->assertRedirect(route('login'));
+    Process::assertNothingRan();
+
+    $response = $this->actingAs(User::factory()->create())->get($url)
+        ->assertOk()
+        ->assertHeader('Content-Type', 'video/mp4')
+        ->assertHeader('Content-Length', (string) strlen($media))
+        ->assertStreamedContent($media);
+    expect($response->headers->hasCacheControlDirective('no-store'))->toBeTrue();
+    Process::assertRan(fn (PendingProcess $process): bool => in_array(
+        'http://127.0.0.1:19996/get?path=camera-01&start=2026-11-19T04%3A10%3A13.887155%2B00%3A00&duration=60&format=fmp4',
+        $process->command,
+        true,
+    ));
+});
+
+it('rejects an oversized scan before starting the conversion', function (): void {
+    $this->freezeTime();
+    $camera = DeerCamera::factory()->create();
+    Process::fake();
+
+    $this->actingAs(User::factory()->create())->getJson(route('deer.archive', [
+        'camera' => $camera,
+        'start' => now()->subMinutes(2)->toIso8601String(),
+        'duration' => 120,
+        'scan' => 1,
+    ]))->assertUnprocessable()->assertInvalid('duration');
+
+    Process::assertNothingRan();
 });
 
 it('opens one sighting, enqueues one alert and closes the same sighting on repeat deliveries', function (): void {

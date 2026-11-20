@@ -1,12 +1,38 @@
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { useRef, useState } from 'react';
+import { ArchivePlayer } from '@/components/deer/archive-player';
+import { ArchiveRangePicker } from '@/components/deer/archive-range-picker';
 import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { archive, clip, deleteClip, review, store } from '@/routes/deer';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
+import { localInput, recordingTime as dateFormat } from '@/lib/archive-review';
+import type { RecordedInterval, ReviewRange } from '@/lib/archive-review';
+import {
+    cameraTest,
+    clip,
+    deleteClip,
+    live,
+    review,
+    store,
+} from '@/routes/deer';
 
-type TimeRange = { start: string; end: string };
+type Playback = (
+    | {
+          kind: 'range';
+          range: ReviewRange;
+          startAt?: number;
+          autoplay?: boolean;
+      }
+    | { kind: 'clip'; url: string }
+) & { id: number };
 type Sighting = {
     id: number;
     started_at: string;
@@ -18,7 +44,8 @@ type Sighting = {
 };
 type Props = {
     camera: { id: number; name: string } | null;
-    archive: TimeRange[] | null;
+    canTestCamera: boolean;
+    archive: RecordedInterval[] | null;
     sightings: {
         data: Sighting[];
         next_page_url: string | null;
@@ -28,54 +55,64 @@ type Props = {
     clipBudgetBytes: number;
 };
 
-const dateFormat = new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-});
-
-function localInput(date: Date): string {
-    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-    return local.toISOString().slice(0, 19);
-}
-
 export default function DeerIndex({
     camera,
+    canTestCamera,
     archive: recordings,
     sightings,
     clipUsedBytes,
     clipBudgetBytes,
 }: Props) {
-    const [playbackTime, setPlaybackTime] = useState('');
-    const [playing, setPlaying] = useState<{
-        url: string;
-        start: string | null;
-    }>();
-    const [videoError, setVideoError] = useState(false);
-    const video = useRef<HTMLVideoElement>(null);
+    const [showLive, setShowLive] = useState(false);
+    const [playbackSpeed, setPlaybackSpeed] = useState(4);
+    const [playing, setPlaying] = useState<Playback>();
+    const playbackPanel = useRef<HTMLElement>(null);
+    const playbackPosition = useRef<number | null>(null);
+    const playbackRunning = useRef(true);
+    const available = recordings?.length
+        ? {
+              start: Math.min(
+                  ...recordings.map(({ start }) => Date.parse(start)),
+              ),
+              end: Math.max(...recordings.map(({ end }) => Date.parse(end))),
+          }
+        : undefined;
     const form = useForm({
         camera_id: camera?.id,
         started_at: '',
         ended_at: '',
     });
 
-    function playArchive(start: string) {
-        if (!camera) {
-            return;
-        }
+    function playRange(range: ReviewRange) {
+        playbackPosition.current = null;
+        playbackRunning.current = true;
+        setPlaying((previous) => ({
+            kind: 'range',
+            range,
+            id: (previous?.id ?? 0) + 1,
+        }));
+    }
 
-        setVideoError(false);
-        setPlaying({
-            start,
-            url: archive.url(camera.id, { query: { start, duration: 120 } }),
-        });
+    function changeSpeed(speed: number) {
+        if (playing?.kind === 'range' && speed > 16 !== playbackSpeed > 16) {
+            const { start, end } = playing.range;
+            const startAt = Math.min(
+                playbackPosition.current ?? start,
+                Math.max(start, end - 1000),
+            );
+            setPlaying({
+                ...playing,
+                startAt,
+                autoplay: playbackRunning.current,
+            });
+            playbackPosition.current = null;
+        }
+        setPlaybackSpeed(speed);
     }
 
     function markPlayback(field: 'started_at' | 'ended_at') {
-        if (playing?.start && video.current) {
-            const instant =
-                new Date(playing.start).getTime() +
-                video.current.currentTime * 1000;
-            form.setData(field, localInput(new Date(instant)));
+        if (playbackPosition.current !== null) {
+            form.setData(field, localInput(new Date(playbackPosition.current)));
         }
     }
 
@@ -91,85 +128,132 @@ export default function DeerIndex({
                         {camera?.name ?? 'No camera configured'}
                     </p>
                 </div>
-                <p className="text-sm text-muted-foreground">
-                    {(clipUsedBytes / 1024 ** 3).toFixed(2)} of{' '}
-                    {clipBudgetBytes / 1024 ** 3} GiB used for saved clips
-                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                    <p className="text-sm text-muted-foreground">
+                        {(clipUsedBytes / 1024 ** 3).toFixed(2)} of{' '}
+                        {clipBudgetBytes / 1024 ** 3} GiB used for saved clips
+                    </p>
+                    {canTestCamera && (
+                        <Button asChild variant="outline">
+                            <Link href={cameraTest()}>Test camera</Link>
+                        </Button>
+                    )}
+                </div>
             </header>
 
             {camera && (
                 <section className="flex flex-col gap-4 rounded-lg border p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <h2 className="text-lg font-semibold">Live camera</h2>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            aria-expanded={showLive}
+                            onClick={() => setShowLive(!showLive)}
+                        >
+                            {showLive ? 'Close live view' : 'View live'}
+                        </Button>
+                    </div>
+                    {showLive && (
+                        <iframe
+                            src={live.url(
+                                { camera: camera.id, asset: 'player' },
+                                { query: { autoplay: true, muted: true } },
+                            )}
+                            title={`${camera.name} live feed`}
+                            allow="autoplay; fullscreen"
+                            className="aspect-video w-full rounded-md bg-black"
+                        />
+                    )}
+                </section>
+            )}
+
+            {camera && (
+                <section
+                    ref={playbackPanel}
+                    className="flex scroll-mt-4 flex-col gap-4 rounded-lg border p-4"
+                >
                     <h2 className="text-lg font-semibold">Playback</h2>
-                    <form
-                        className="flex flex-wrap items-end gap-3"
-                        onSubmit={(event) => {
-                            event.preventDefault();
-                            playArchive(new Date(playbackTime).toISOString());
-                        }}
-                    >
-                        <div className="flex flex-col gap-2">
-                            <Label htmlFor="playback-time">Jump to time</Label>
-                            <Input
-                                id="playback-time"
-                                type="datetime-local"
-                                step="1"
-                                required
-                                value={playbackTime}
-                                onChange={(event) =>
-                                    setPlaybackTime(event.target.value)
+                    {available ? (
+                        <>
+                            <ArchiveRangePicker
+                                key={playing?.id}
+                                available={available}
+                                selected={
+                                    playing?.kind === 'range'
+                                        ? playing.range
+                                        : undefined
                                 }
+                                onPlay={playRange}
                             />
-                        </div>
-                        <Button type="submit">Play from time</Button>
-                    </form>
-                    {recordings === null && (
+                            <div className="flex items-center gap-3">
+                                <Label htmlFor="playback-speed">
+                                    Playback speed
+                                </Label>
+                                <Select
+                                    value={String(playbackSpeed)}
+                                    onValueChange={(speed) =>
+                                        changeSpeed(Number(speed))
+                                    }
+                                >
+                                    <SelectTrigger id="playback-speed">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {[1, 1.5, 2, 4, 8, 16, 32, 64].map(
+                                            (speed) => (
+                                                <SelectItem
+                                                    key={speed}
+                                                    value={String(speed)}
+                                                >
+                                                    {(speed === 8 ||
+                                                        speed === 16) &&
+                                                        'Up to '}
+                                                    {speed}×
+                                                    {speed > 16 ? ' scan' : ''}
+                                                </SelectItem>
+                                            ),
+                                        )}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                            {playbackSpeed > 16 && (
+                                <p className="text-sm text-muted-foreground">
+                                    Scan shows a frame about every 2–3 seconds.
+                                    Use 16× or slower to check brief movement.
+                                </p>
+                            )}
+                        </>
+                    ) : (
                         <p className="text-sm text-muted-foreground">
-                            Camera archive unavailable.
+                            {recordings === null
+                                ? 'Camera archive unavailable.'
+                                : 'No footage is available yet.'}
                         </p>
                     )}
-                    {recordings?.length === 0 && (
-                        <p className="text-sm text-muted-foreground">
-                            No footage is available yet.
-                        </p>
+                    {playing?.kind === 'range' && recordings && (
+                        <ArchivePlayer
+                            key={`${playing.id}:${playbackSpeed > 16}`}
+                            camera={camera.id}
+                            recordings={recordings}
+                            range={playing.range}
+                            speed={playbackSpeed}
+                            position={playbackPosition}
+                            running={playbackRunning}
+                            startAt={playing.startAt}
+                            autoplay={playing.autoplay}
+                        />
                     )}
-                    {!!recordings?.length && (
-                        <details className="text-sm">
-                            <summary className="cursor-pointer">
-                                Recorded intervals
-                            </summary>
-                            <ul className="flex max-h-52 flex-col items-start gap-2 overflow-auto py-2">
-                                {recordings.map(({ start, end }) => (
-                                    <li key={start}>
-                                        <Button
-                                            variant="link"
-                                            className="h-auto p-0"
-                                            onClick={() => playArchive(start)}
-                                        >
-                                            {dateFormat.format(new Date(start))}{' '}
-                                            – {dateFormat.format(new Date(end))}
-                                        </Button>
-                                    </li>
-                                ))}
-                            </ul>
-                        </details>
-                    )}
-                    {playing && (
+                    {playing?.kind === 'clip' && (
                         <video
-                            key={playing.url}
-                            ref={video}
+                            key={playing.id}
                             src={playing.url}
                             controls
                             playsInline
                             preload="metadata"
-                            onError={() => setVideoError(true)}
                             className="aspect-video w-full rounded-md bg-black"
-                            aria-label="Camera footage"
+                            aria-label="Saved deer clip"
                         />
-                    )}
-                    {videoError && (
-                        <p role="alert">
-                            Playback is unavailable for this selection.
-                        </p>
                     )}
                 </section>
             )}
@@ -217,7 +301,7 @@ export default function DeerIndex({
                                     }
                                 />
                                 <InputError message={form.errors[field]} />
-                                {playing?.start && (
+                                {playing?.kind === 'range' && (
                                     <Button
                                         type="button"
                                         variant="link"
@@ -287,14 +371,15 @@ export default function DeerIndex({
                                         <Button
                                             variant="outline"
                                             onClick={() => {
-                                                setVideoError(false);
-                                                setPlaying({
+                                                playbackPosition.current = null;
+                                                setPlaying((previous) => ({
+                                                    kind: 'clip',
                                                     url: clip.url(sighting.id),
-                                                    start: null,
-                                                });
-                                                video.current?.scrollIntoView({
-                                                    block: 'center',
-                                                });
+                                                    id: (previous?.id ?? 0) + 1,
+                                                }));
+                                                playbackPanel.current?.scrollIntoView(
+                                                    { block: 'start' },
+                                                );
                                             }}
                                         >
                                             Play clip
@@ -322,17 +407,28 @@ export default function DeerIndex({
                                         </Button>
                                     </>
                                 )}
-                                {Date.parse(sighting.started_at) >=
-                                    Date.now() - 48 * 3600_000 && (
-                                    <Button
-                                        variant="outline"
-                                        onClick={() =>
-                                            playArchive(sighting.started_at)
-                                        }
-                                    >
-                                        Open archive
-                                    </Button>
-                                )}
+                                {available &&
+                                    Date.parse(sighting.started_at) >=
+                                        available.start &&
+                                    Date.parse(sighting.started_at) <
+                                        available.end && (
+                                        <Button
+                                            variant="outline"
+                                            onClick={() => {
+                                                playRange({
+                                                    start: Date.parse(
+                                                        sighting.started_at,
+                                                    ),
+                                                    end: available.end,
+                                                });
+                                                playbackPanel.current?.scrollIntoView(
+                                                    { block: 'start' },
+                                                );
+                                            }}
+                                        >
+                                            Open archive
+                                        </Button>
+                                    )}
                                 {sighting.review_status !== 'manual' && (
                                     <Button
                                         variant="ghost"

@@ -1,3 +1,4 @@
+import argparse
 import getpass
 import grp
 import os
@@ -11,6 +12,9 @@ DATA = Path("/var/lib/plants-app")
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--configure-only", action="store_true", help="Configure the alert worker for a replay test.")
+    args = parser.parse_args()
     if os.getuid() != 0:
         raise SystemExit("Run on the Plants server with sudo.")
     if not (DATA / "detector/benchmarked").is_file() or not (SETTINGS / "detector-source").is_file():
@@ -50,8 +54,11 @@ def main():
     next_environment.chmod(0o640)
     next_environment.replace(environment)
     subprocess.run(["systemctl", "restart", "plants-app-queue@deer-alerts.service"], check=True)
-    subprocess.run(["systemctl", "enable", "--now", "plants-deer-detector.service"], check=True)
-    print("Live deer detection and Telegram delivery are enabled.")
+    if args.configure_only:
+        print("The Telegram alert worker is configured for the replay test.")
+    else:
+        subprocess.run(["systemctl", "enable", "--now", "plants-deer-detector.service"], check=True)
+        print("Live deer detection and Telegram delivery are enabled.")
 
 
 if __name__ == "__main__":

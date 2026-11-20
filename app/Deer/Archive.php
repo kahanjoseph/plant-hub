@@ -48,13 +48,13 @@ class Archive
         return $ranges;
     }
 
-    public function url(DeerCamera $camera, CarbonImmutable $start, int $duration): string
+    public function url(DeerCamera $camera, CarbonImmutable $start, int|float $duration, string $format = 'fmp4'): string
     {
         return $this->baseUrl().'/get?'.http_build_query([
             'path' => $camera->stream_key,
             'start' => $start->format('Y-m-d\TH:i:s.uP'),
             'duration' => $duration,
-            'format' => 'fmp4',
+            'format' => $format,
         ]);
     }
 

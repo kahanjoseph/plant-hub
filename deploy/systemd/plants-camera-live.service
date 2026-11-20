@@ -1,0 +1,15 @@
+[Unit]
+Description=Plants live camera HLS relay
+Requires=plants-camera-recorder.service
+After=plants-camera-recorder.service
+
+[Service]
+User=plants-app
+Group=plants-app
+ExecStart=/opt/plants-app/bin/mediamtx /opt/plants-app/deploy/mediamtx-live.yml
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

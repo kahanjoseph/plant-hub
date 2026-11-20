@@ -1,6 +1,8 @@
 <?php
 
+use App\Http\Controllers\DeerCameraTestController;
 use App\Http\Controllers\DeerController;
+use App\Http\Controllers\DeerLiveController;
 use App\Http\Controllers\PlantController;
 use Illuminate\Support\Facades\Route;
 
@@ -12,6 +14,15 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::prefix('deer')->name('deer.')->group(function (): void {
         Route::get('/', [DeerController::class, 'index'])->name('index');
+        Route::middleware('can:control-deer-camera')->group(function (): void {
+            Route::get('/camera-test', [DeerCameraTestController::class, 'show'])->name('camera-test');
+            Route::post('/camera-test/{action}', [DeerCameraTestController::class, 'store'])
+                ->whereIn('action', ['light', 'sound', 'deterrent'])
+                ->name('run-camera-test');
+        });
+        Route::get('/live/{camera}/{asset}', DeerLiveController::class)
+            ->where('asset', 'player|hls\.min\.js|[A-Za-z0-9_-]+\.(?:m3u8|mp4|mp|ts)')
+            ->name('live');
         Route::get('/archive/{camera}', [DeerController::class, 'archive'])->name('archive');
         Route::post('/sightings', [DeerController::class, 'store'])->name('store');
         Route::patch('/sightings/{sighting}', [DeerController::class, 'review'])->name('review');

@@ -2,6 +2,7 @@
 Description=Camera 01 continuous recorder
 After=network-online.target
 Wants=network-online.target
+RequiresMountsFor=/var/lib/plants-app/recordings
 ConditionPathExists=/etc/plants-app/mediamtx.yml
 
 [Service]

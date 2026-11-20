@@ -16,6 +16,7 @@ SETTINGS = Path("/etc/plants-app")
 RECORDINGS = Path("/var/lib/plants-app/recordings")
 SERVICE_GROUP = grp.getgrnam("plants-app").gr_gid
 RECORDER = APP / "bin/mediamtx"
+STORAGE_RESERVE = 30 * 1024**3
 
 
 def probe(path):
@@ -56,6 +57,21 @@ def config(main, sub=None, record=False):
     return result
 
 
+def check_recording_space(bitrate):
+    required = bitrate * 1000 * 172800 * 11 // 80
+    free = shutil.disk_usage(RECORDINGS).free
+    host = RECORDINGS.parent
+    if RECORDINGS.stat().st_dev == host.stat().st_dev:
+        needed = required + STORAGE_RESERVE
+        if free < needed:
+            raise SystemExit(f"The 48-hour archive plus the host and clip reserves needs {needed / 1024**3:.1f} GiB free.")
+    else:
+        if free < required:
+            raise SystemExit(f"The 48-hour archive needs {required / 1024**3:.1f} GiB free on the recordings volume.")
+        if shutil.disk_usage(host).free < STORAGE_RESERVE:
+            raise SystemExit("The host and clip reserves need 30 GiB free on the Plants data volume.")
+
+
 def main():
     if os.getuid() != 0:
         raise SystemExit("Run on the Plants server with sudo.")
@@ -66,9 +82,7 @@ def main():
     bitrate = input("Camera 01 maximum main-stream bitrate, in kb/s: ").strip()
     if not re.fullmatch(r"[1-9][0-9]{0,6}", bitrate):
         raise SystemExit("Enter the maximum bitrate shown in the camera's Video/Audio settings.")
-    required = int(bitrate) * 1000 * 172800 * 11 // 80 + 30 * 1024**3
-    if shutil.disk_usage(RECORDINGS).free < required:
-        raise SystemExit(f"The 48-hour archive plus the host and clip reserves needs {required / 1024**3:.1f} GiB free.")
+    check_recording_space(int(bitrate))
 
     try:
         address = IPv4Address(input("Camera IPv4 address: ").strip())
@@ -108,7 +122,9 @@ def main():
     target.chmod(0o640)
     with (SETTINGS / "detector-source").open("x") as file:
         file.write("camera-01-sub\n" if sub_source else "camera-01\n")
-    subprocess.run(["systemctl", "enable", "--now", "plants-camera-recorder.service"], check=True)
+    subprocess.run([
+        "systemctl", "enable", "--now", "plants-camera-recorder.service", "plants-camera-live.service",
+    ], check=True)
     print(f"Camera 01 verified at {video['width']} × {video['height']}. The 48-hour recorder is running.")
 
 

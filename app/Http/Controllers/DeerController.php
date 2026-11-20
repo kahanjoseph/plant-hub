@@ -3,18 +3,24 @@
 namespace App\Http\Controllers;
 
 use App\Deer\Archive;
+use App\Deer\CameraControls;
 use App\Jobs\SaveDeerClip;
 use App\Models\DeerCamera;
 use App\Models\DeerSighting;
 use Carbon\CarbonImmutable;
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
 use Inertia\Inertia;
 use Inertia\Response;
+use Psr\Http\Message\StreamInterface;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -27,6 +33,7 @@ class DeerController extends Controller
 
         return Inertia::render('deer/Index', [
             'camera' => $camera?->only('id', 'name'),
+            'canTestCamera' => CameraControls::configured() && Gate::allows('control-deer-camera'),
             'archive' => $camera === null ? [] : $archive->ranges($camera, now()->toImmutable()->subHours(48)),
             'sightings' => $sightings?->through(fn (DeerSighting $sighting): array => $sighting->only([
                 'id', 'started_at', 'ended_at', 'confidence', 'review_status', 'alert_status', 'clip_status',
@@ -40,12 +47,21 @@ class DeerController extends Controller
     {
         $data = $request->validate([
             'start' => ['required', 'date', 'after_or_equal:'.now()->subHours(48)->toIso8601String(), 'before:now'],
-            'duration' => ['sometimes', 'integer', 'min:1', 'max:300'],
+            'scan' => ['sometimes', 'boolean'],
+            'duration' => ['sometimes', 'numeric', 'min:0.001', 'max:'.($request->boolean('scan') ? 90 : 300)],
         ]);
+        $start = CarbonImmutable::parse($data['start'])->utc();
+        if ($request->boolean('scan')) {
+            return $this->scan($archive->url($camera, $start, (float) ($data['duration'] ?? 60)));
+        }
 
         try {
-            $upstream = Http::connectTimeout(2)->timeout(60)->withOptions(['stream' => true, 'read_timeout' => 15])
-                ->get($archive->url($camera, CarbonImmutable::parse($data['start'])->utc(), (int) ($data['duration'] ?? 120)));
+            $upstream = Http::connectTimeout(2)->timeout(30)->get($archive->url(
+                $camera,
+                $start,
+                (float) ($data['duration'] ?? 120),
+                format: 'mp4',
+            ));
         } catch (ConnectionException) {
             abort(503, 'The camera archive is temporarily unavailable.');
         }
@@ -53,22 +69,49 @@ class DeerController extends Controller
         abort_if($upstream->notFound(), 404, 'There is no recording at that time.');
         abort_unless($upstream->successful(), 503, 'The camera archive is temporarily unavailable.');
 
-        $stream = $upstream->toPsrResponse()->getBody();
+        return $this->sendArchive($upstream->toPsrResponse()->getBody());
+    }
+
+    private function scan(string $source): StreamedResponse
+    {
+        $output = tmpfile();
+        abort_if($output === false, 503, 'Could not prepare scan footage.');
+
+        $stream = Utils::streamFor($output);
+        try {
+            $result = Process::timeout(15)->run([
+                config()->string('deer.ffmpeg'), '-nostdin', '-loglevel', 'error', '-y',
+                '-threads', '1', '-i', $source, '-map', '0:v:0', '-an', '-c:v', 'copy', '-copytb', '1',
+                '-bsf:v', 'noise=drop=not(key),setts=pts=PTS/4:dts=DTS/4:duration=2.5/TB/4',
+                '-abort_on', 'empty_output', '-f', 'mp4', $stream->getMetadata('uri'),
+            ]);
+        } catch (ProcessTimedOutException) {
+            abort(503, 'The camera scan took too long to prepare.');
+        }
+        abort_unless($result->successful(), 503, 'Could not prepare scan footage.');
+
+        return $this->sendArchive($stream);
+    }
+
+    private function sendArchive(StreamInterface $stream): StreamedResponse
+    {
+        $size = $stream->getSize();
+        abort_unless($size > 0, 503, 'The camera archive returned an empty recording.');
 
         return response()->stream(function () use ($stream): void {
             try {
                 while (! $stream->eof() && ! connection_aborted()) {
-                    $chunk = $stream->read(64 * 1024);
-                    if ($chunk === '') {
-                        break;
-                    }
-                    echo $chunk;
+                    echo $stream->read(64 * 1024);
                     flush();
                 }
             } finally {
                 $stream->close();
             }
-        }, 200, ['Content-Type' => 'video/mp4', 'Cache-Control' => 'private, no-store']);
+        }, 200, [
+            'Content-Type' => 'video/mp4',
+            'Content-Length' => (string) $size,
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
     public function store(Request $request): RedirectResponse

@@ -14,16 +14,19 @@ from uuid import uuid4
 
 WIDTH, HEIGHT, FPS = 960, 540, 2
 END_GRACE = 4
+MODEL = "kaggle:google/speciesnet/pyTorch/v4.0.3b/1"
 
 
 def deer_confidence(prediction):
-    best = 0.0
-    for animal in prediction.get("detections", []):
-        classification = animal.get("processed_classification", {})
-        taxonomy = classification.get("class", "").casefold().split(";")
-        if animal.get("label") == "animal" and len(taxonomy) >= 5 and taxonomy[4] == "odocoileus":
-            best = max(best, float(classification.get("score", 0)))
-    return best
+    detection = next(iter(prediction.get("detections", [])), {})
+    classification = detection.get("raw_classifications", {})
+    labels = classification.get("classes", [])
+    scores = classification.get("scores", [])
+    if not labels or not scores:
+        raise RuntimeError("SpeciesNet returned no classification for the frame.")
+
+    taxonomy = labels[0].casefold().split(";")
+    return float(scores[0]) if len(taxonomy) >= 5 and taxonomy[4] == "odocoileus" else 0.0
 
 
 class Sightings:
@@ -149,23 +152,23 @@ def identify(model, pixels, image_file):
     from PIL import Image
 
     Image.frombytes("RGB", (WIDTH, HEIGHT), pixels).save(image_file)
-    result = model.predict(
-        filepaths=[image_file], country="USA", run_mode="single_thread", batch_size=1,
-        detection_threshold_for_classification=0.2, max_classifications_per_image=4,
+    result = model.classify(
+        instances_dict={"instances": [{"filepath": str(image_file)}]},
+        run_mode="multi_thread", batch_size=1, progress_bars=False,
     )
     prediction = result["predictions"][0]
-    if any(failure in ("DETECTOR", "CLASSIFIER") for failure in prediction.get("failures", [])):
+    if "CLASSIFIER" in prediction.get("failures", []):
         raise RuntimeError("SpeciesNet could not classify the frame.")
     return deer_confidence(prediction)
 
 
 def load_model():
     import torch
-    from speciesnet import DEFAULT_MODEL, SpeciesNet
+    from speciesnet import SpeciesNet
 
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
-    return SpeciesNet(DEFAULT_MODEL, multiprocessing=False)
+    return SpeciesNet(MODEL, components="classifier", multiprocessing=False)
 
 
 def main():
