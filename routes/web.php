@@ -14,6 +14,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
 
     Route::prefix('deer')->name('deer.')->group(function (): void {
         Route::get('/', [DeerController::class, 'index'])->name('index');
+        Route::get('/foobar', [DeerController::class, 'foobar'])->name('foobar');
         Route::middleware('can:control-deer-camera')->group(function (): void {
             Route::get('/camera-test', [DeerCameraTestController::class, 'show'])->name('camera-test');
             Route::post('/camera-test/{action}', [DeerCameraTestController::class, 'store'])

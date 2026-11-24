@@ -36,12 +36,37 @@ class DeerController extends Controller
             'canTestCamera' => CameraControls::configured() && Gate::allows('control-deer-camera'),
             'archive' => $camera === null ? [] : $archive->ranges($camera, now()->toImmutable()->subHours(48)),
             'sightings' => $sightings?->through(fn (DeerSighting $sighting): array => $sighting->only([
-                'id', 'started_at', 'ended_at', 'confidence', 'review_status', 'alert_status', 'clip_status',
+                'id', 'started_at', 'ended_at', 'confidence', 'trigger_rule', 'review_status', 'alert_status', 'clip_status',
             ])),
             'clipUsedBytes' => (int) DeerSighting::query()->sum('clip_bytes'),
             'clipBudgetBytes' => config()->integer('deer.clip_budget_bytes'),
         ]);
     }
+
+    public function foobar(Archive $archive): Response
+    {
+        $camera = DeerCamera::query()->orderBy('id')->first();
+        $sightings = $camera?->sightings()->latest('started_at')->simplePaginate(20);
+
+        return Inertia::render('deer/Foobar', [
+            'camera' => $camera?->only('id', 'name'),
+            'canTestCamera' => CameraControls::configured() && Gate::allows('control-deer-camera'),
+            'archive' => $camera === null ? [] : $archive->ranges($camera, now()->toImmutable()->subHours(48)),
+            'sightings' => $sightings?->through(fn(DeerSighting $sighting): array => $sighting->only([
+                'id',
+                'started_at',
+                'ended_at',
+                'confidence',
+                'trigger_rule',
+                'review_status',
+                'alert_status',
+                'clip_status',
+            ])),
+            'clipUsedBytes' => (int) DeerSighting::query()->sum('clip_bytes'),
+            'clipBudgetBytes' => config()->integer('deer.clip_budget_bytes'),
+        ]);
+    }
+
 
     public function archive(Request $request, DeerCamera $camera, Archive $archive): StreamedResponse
     {

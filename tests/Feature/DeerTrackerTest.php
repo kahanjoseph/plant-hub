@@ -24,7 +24,7 @@ beforeEach(function (): void {
 
 it('allows verified accounts to access Deer by default and requires verification for private footage and reviews', function (): void {
     $camera = DeerCamera::factory()->create();
-    $sighting = DeerSighting::factory()->for($camera, 'camera')->create();
+    $sighting = DeerSighting::factory()->for($camera, 'camera')->create(['trigger_rule' => 'two_at_75']);
     $this->get(route('deer.index'))->assertRedirect(route('login'));
 
     $this->actingAs(User::factory()->unverified()->create());
@@ -38,7 +38,8 @@ it('allows verified accounts to access Deer by default and requires verification
     $this->actingAs(User::factory()->create())
         ->withoutVite()->get(route('deer.index'))
         ->assertInertia(fn (AssertableInertia $page) => $page
-            ->component('deer/Index')->where('camera.id', $camera->id)->has('sightings.data', 1));
+            ->component('deer/Index')->where('camera.id', $camera->id)->has('sightings.data', 1)
+            ->where('sightings.data.0.trigger_rule', 'two_at_75'));
 });
 
 it('serves the live player and media only to verified accounts', function (): void {
@@ -170,14 +171,19 @@ it('opens one sighting, enqueues one alert and closes the same sighting on repea
         'type' => 'start',
         'observed_at' => $start->toIso8601String(),
         'confidence' => 0.9,
+        'trigger_rule' => 'one_at_85_one_at_65',
     ];
 
     $this->postJson(route('deer.events'), $event)->assertForbidden();
     $this->withServerVariables(['REMOTE_ADDR' => '192.0.2.5'])
         ->withToken('test-token')->postJson(route('deer.events'), $event)->assertForbidden();
     $this->withServerVariables(['REMOTE_ADDR' => '127.0.0.1'])
-        ->postJson(route('deer.events'), $event)->assertNoContent();
+        ->postJson(route('deer.events'), [...$event, 'trigger_rule' => 'unknown'])
+        ->assertUnprocessable()->assertInvalid('trigger_rule');
+    $this->assertDatabaseCount('deer_sightings', 0);
+
     $this->postJson(route('deer.events'), $event)->assertNoContent();
+    $this->postJson(route('deer.events'), [...$event, 'trigger_rule' => 'two_at_75'])->assertNoContent();
 
     $sighting = DeerSighting::sole();
     expect($sighting->ended_at)->toBeNull();
@@ -190,6 +196,7 @@ it('opens one sighting, enqueues one alert and closes the same sighting on repea
 
     expect($sighting->refresh()->ended_at->toIso8601String())->toBe($event['observed_at']);
     expect($sighting->clip_status)->toBe('pending');
+    expect($sighting->trigger_rule)->toBe('one_at_85_one_at_65');
     Bus::assertDispatchedTimes(SaveDeerClip::class, 1);
     $this->assertDatabaseCount('deer_sightings', 1);
 });
@@ -207,6 +214,7 @@ it('records delayed detections without sending a stale alert', function (): void
     ])->assertNoContent();
 
     expect(DeerSighting::sole()->alert_status)->toBe('skipped');
+    expect(DeerSighting::sole()->trigger_rule)->toBeNull();
     Bus::assertNotDispatched(SendDeerAlert::class);
 });
 

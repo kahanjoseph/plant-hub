@@ -18,7 +18,7 @@ class DeerSighting extends Model
     use HasFactory;
 
     protected $fillable = [
-        'deer_camera_id', 'event_id', 'started_at', 'ended_at', 'confidence',
+        'deer_camera_id', 'event_id', 'started_at', 'ended_at', 'confidence', 'trigger_rule',
         'review_status', 'alert_status', 'clip_status', 'clip_bytes',
     ];
 

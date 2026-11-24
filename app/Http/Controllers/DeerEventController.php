@@ -33,6 +33,7 @@ class DeerEventController extends Controller
             'type' => ['required', 'in:start,end'],
             'observed_at' => ['required', 'date'],
             'confidence' => ['required_if:type,start', 'nullable', 'numeric', 'between:0,1'],
+            'trigger_rule' => ['exclude_unless:type,start', 'nullable', 'string', 'in:two_at_75,one_at_85_one_at_65'],
         ]);
 
         DB::transaction(function () use ($data): void {
@@ -51,6 +52,7 @@ class DeerEventController extends Controller
                     'event_id' => $data['event_id'],
                     'started_at' => $observedAt,
                     'confidence' => $data['confidence'],
+                    'trigger_rule' => $data['trigger_rule'] ?? null,
                     'review_status' => 'unreviewed',
                     'alert_status' => $shouldAlert ? 'pending' : 'skipped',
                     'clip_status' => 'waiting',

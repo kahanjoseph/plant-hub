@@ -1,4 +1,5 @@
 import argparse
+import http.client
 import json
 import os
 import subprocess
@@ -8,22 +9,34 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
 WIDTH, HEIGHT, FPS = 960, 540, 2
-END_GRACE = 4
+END_GRACE = 60
+CONFIRMATION_WINDOW = 2
+STANDARD_CONFIDENCE = 0.75
+STRONG_CONFIDENCE = 0.85
+SUPPORTING_CONFIDENCE = 0.65
+DELIVERY_TIMEOUT = 1.5
+DELIVERY_RETRY = 5
+REJECTED_STATUSES = {400, 409, 422}
 MODEL = "kaggle:google/speciesnet/pyTorch/v4.0.3b/1"
 
 
+class StreamError(RuntimeError):
+    """The FFmpeg decoder stopped producing frames."""
+
+
 def deer_confidence(prediction):
+    """Return the deer score of SpeciesNet's top class, or None when it gave no classification."""
     detection = next(iter(prediction.get("detections", [])), {})
     classification = detection.get("raw_classifications", {})
     labels = classification.get("classes", [])
     scores = classification.get("scores", [])
     if not labels or not scores:
-        raise RuntimeError("SpeciesNet returned no classification for the frame.")
+        return None
 
     taxonomy = labels[0].casefold().split(";")
     return float(scores[0]) if len(taxonomy) >= 5 and taxonomy[4] == "odocoileus" else 0.0
@@ -32,19 +45,30 @@ def deer_confidence(prediction):
 class Sightings:
     def __init__(self, path=None):
         self.path = path
-        self.state = (
-            json.loads(path.read_text()) if path and path.exists()
-            else {"active": None, "pending": []}
-        )
+        self.lock = threading.RLock()
+        self.changed = threading.Event()
+        self.state = self.load()
         self.candidate = None
+
+    def load(self):
+        empty = {"active": None, "pending": []}
+        if not self.path or not self.path.exists():
+            return empty
+        try:
+            return json.loads(self.path.read_text())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self.path.replace(self.path.with_suffix(".corrupt"))
+            print(f"Detector state was unreadable; moved it to {self.path.with_suffix('.corrupt')}.", flush=True)
+            return empty
 
     def save(self):
         if self.path:
-            temporary = self.path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(self.state))
-            temporary.replace(self.path)
+            with self.lock:
+                temporary = self.path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(self.state))
+                temporary.replace(self.path)
 
-    def event(self, kind, observed, confidence=None):
+    def event(self, kind, observed, confidence=None, trigger_rule=None):
         payload = {
             "event_id": self.state["active"]["id"],
             "type": kind,
@@ -52,37 +76,74 @@ class Sightings:
         }
         if confidence is not None:
             payload["confidence"] = confidence
+        if trigger_rule is not None:
+            payload["trigger_rule"] = trigger_rule
         self.state["pending"].append(payload)
+        self.changed.set()
 
     def finish(self):
-        active = self.state["active"]
-        if active:
-            self.event("end", active["seen"])
-            self.state["active"] = None
+        with self.lock:
             self.candidate = None
-            self.save()
-
-    def observe(self, observed, confidence):
-        active = self.state["active"]
-        if confidence >= 0.75:
+            active = self.state["active"]
             if active:
-                active["seen"] = observed
+                self.event("end", active["seen"])
+                self.state["active"] = None
                 self.save()
-            elif self.candidate is not None and observed - self.candidate <= 2:
-                self.state["active"] = {"id": str(uuid4()), "seen": observed}
-                self.event("start", self.candidate, confidence)
-                self.candidate = None
-                self.save()
-            else:
-                self.candidate = observed
-        else:
+
+    def interrupt(self, now):
+        """Forget the unconfirmed frame after a stream gap, keeping an active visit open within the grace period."""
+        with self.lock:
             self.candidate = None
-            if active and observed - active["seen"] >= END_GRACE:
+            active = self.state["active"]
+            if active and now - active["seen"] >= END_GRACE:
                 self.finish()
 
+    def observe(self, observed, confidence):
+        if confidence is None:
+            return
+
+        with self.lock:
+            active = self.state["active"]
+            if active and observed - active["seen"] >= END_GRACE:
+                self.finish()
+                active = None
+
+            if active:
+                if confidence >= STANDARD_CONFIDENCE:
+                    active["seen"] = observed
+                    self.save()
+                return
+
+            previous = self.candidate
+            self.candidate = None
+            if confidence < SUPPORTING_CONFIDENCE:
+                return
+
+            if previous is not None:
+                previous_at, previous_confidence = previous
+                trigger_rule = None
+                if 0 <= observed - previous_at <= CONFIRMATION_WINDOW:
+                    if min(previous_confidence, confidence) >= STANDARD_CONFIDENCE:
+                        trigger_rule = "two_at_75"
+                    elif max(previous_confidence, confidence) >= STRONG_CONFIDENCE:
+                        trigger_rule = "one_at_85_one_at_65"
+
+                if trigger_rule is not None:
+                    self.state["active"] = {"id": str(uuid4()), "seen": observed}
+                    self.event("start", previous_at, max(previous_confidence, confidence), trigger_rule)
+                    self.save()
+                    return
+
+            self.candidate = (observed, confidence)
+
     def deliver(self, endpoint, token, camera):
-        while self.state["pending"]:
-            event = self.state["pending"][0]
+        """Send pending events in order. Returns False when delivery should be retried later."""
+        while True:
+            with self.lock:
+                if not self.state["pending"]:
+                    return True
+                event = self.state["pending"][0]
+
             request = Request(
                 endpoint,
                 data=json.dumps({"camera": camera, **event}).encode(),
@@ -93,15 +154,31 @@ class Sightings:
                 },
             )
             try:
-                with urlopen(request, timeout=1.5) as response:
-                    if response.status != 204:
-                        print(f"Unexpected detector event response: {response.status}", flush=True)
-                        return
-            except (URLError, TimeoutError) as error:
+                with urlopen(request, timeout=DELIVERY_TIMEOUT) as response:
+                    status = response.status
+            except HTTPError as error:
+                status = error.code
+            except (OSError, http.client.HTTPException) as error:
                 print(f"Detector event queued for retry: {type(error).__name__}", flush=True)
-                return
-            self.state["pending"].pop(0)
-            self.save()
+                return False
+
+            if status in REJECTED_STATUSES:
+                print(f"Detector event {event['type']} {event['event_id']} rejected with {status}; dropping it.", flush=True)
+            elif not 200 <= status < 300:
+                print(f"Detector event queued for retry: HTTP {status}", flush=True)
+                return False
+
+            with self.lock:
+                self.state["pending"].pop(0)
+                self.save()
+
+    def deliver_forever(self, endpoint, token, camera):
+        while True:
+            self.changed.clear()
+            if not self.deliver(endpoint, token, camera):
+                time.sleep(DELIVERY_RETRY)
+                continue
+            self.changed.wait(DELIVERY_RETRY)
 
 
 def frames(source, replay, ffmpeg):
@@ -141,7 +218,7 @@ def frames(source, replay, ffmpeg):
                 else:
                     time.sleep(0.035)
             if decoder.wait() != 0:
-                raise RuntimeError("FFmpeg stopped decoding the source.")
+                raise StreamError("FFmpeg stopped decoding the source.")
         finally:
             if decoder.poll() is None:
                 decoder.terminate()
@@ -149,6 +226,7 @@ def frames(source, replay, ffmpeg):
 
 
 def identify(model, pixels, image_file):
+    """Return the frame's deer confidence, or None when SpeciesNet could not classify it."""
     from PIL import Image
 
     Image.frombytes("RGB", (WIDTH, HEIGHT), pixels).save(image_file)
@@ -158,7 +236,7 @@ def identify(model, pixels, image_file):
     )
     prediction = result["predictions"][0]
     if "CLASSIFIER" in prediction.get("failures", []):
-        raise RuntimeError("SpeciesNet could not classify the frame.")
+        return None
     return deer_confidence(prediction)
 
 
@@ -185,16 +263,16 @@ def main():
         endpoint = os.environ["DEER_INGEST_URL"]
         token = os.environ["DEER_INGEST_TOKEN"]
         camera = os.environ.get("DEER_CAMERA_KEY", "camera-01")
+        threading.Thread(
+            target=sightings.deliver_forever, args=(endpoint, token, camera), daemon=True,
+        ).start()
         while True:
             try:
-                sightings.deliver(endpoint, token, camera)
                 for _, observed, pixels in frames(source, False, args.ffmpeg):
                     sightings.observe(observed, identify(model, pixels, image_file))
-                    sightings.deliver(endpoint, token, camera)
-            except RuntimeError:
-                print("Detector interrupted; reconnecting to the local stream.", flush=True)
-            sightings.finish()
-            sightings.deliver(endpoint, token, camera)
+            except (StreamError, OSError) as error:
+                print(f"Detector interrupted ({type(error).__name__}); reconnecting to the local stream.", flush=True)
+            sightings.interrupt(time.time())
             time.sleep(2)
 
 

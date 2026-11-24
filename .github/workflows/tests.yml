@@ -41,6 +41,7 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/plants-pycache" python3 -m py_compile \
             app/Deer/detect.py deploy/*.py tests/Benchmarks/deer/*.py
           python3 -B tests/Benchmarks/deer/replay.py --help
+          python3 -B -m unittest discover -s tests/Unit -p 'test_*.py'
 
       - name: Setup PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
