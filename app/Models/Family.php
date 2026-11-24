@@ -13,11 +13,13 @@ class Family extends Model
     /** @use HasFactory<FamilyFactory> */
     use HasFactory;
 
+    /** @return HasMany<Species, $this> */
     public function species(): HasMany
     {
         return $this->hasMany(Species::class);
     }
 
+    /** @return HasManyThrough<Plant, Species, $this> */
     public function plants(): HasManyThrough
     {
         return $this->hasManyThrough(Plant::class, Species::class);

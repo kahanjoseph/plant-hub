@@ -185,6 +185,7 @@ catch_workers_output = yes
 FPM
 
 for unit in "$app"/deploy/systemd/*.service; do
+    [[ $(basename "$unit") != plants-app-deploy.service ]] || continue
     install -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
 done
 systemctl daemon-reload

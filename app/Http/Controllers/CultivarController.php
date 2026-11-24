@@ -11,7 +11,7 @@ class CultivarController extends Controller
     /**
      * Display a listing of the resource.
      */
-    public function index()
+    public function index(): void
     {
         //
     }
@@ -19,7 +19,7 @@ class CultivarController extends Controller
     /**
      * Show the form for creating a new resource.
      */
-    public function create()
+    public function create(): void
     {
         //
     }
@@ -27,7 +27,7 @@ class CultivarController extends Controller
     /**
      * Store a newly created resource in storage.
      */
-    public function store(StoreCultivarRequest $request)
+    public function store(StoreCultivarRequest $request): void
     {
         //
     }
@@ -35,7 +35,7 @@ class CultivarController extends Controller
     /**
      * Display the specified resource.
      */
-    public function show(Cultivar $cultivar)
+    public function show(Cultivar $cultivar): void
     {
         //
     }
@@ -43,7 +43,7 @@ class CultivarController extends Controller
     /**
      * Show the form for editing the specified resource.
      */
-    public function edit(Cultivar $cultivar)
+    public function edit(Cultivar $cultivar): void
     {
         //
     }
@@ -51,7 +51,7 @@ class CultivarController extends Controller
     /**
      * Update the specified resource in storage.
      */
-    public function update(UpdateCultivarRequest $request, Cultivar $cultivar)
+    public function update(UpdateCultivarRequest $request, Cultivar $cultivar): void
     {
         //
     }
@@ -59,7 +59,7 @@ class CultivarController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(Cultivar $cultivar)
+    public function destroy(Cultivar $cultivar): void
     {
         //
     }

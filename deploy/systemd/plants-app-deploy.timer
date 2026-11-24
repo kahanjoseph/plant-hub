@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GitHub for a tested Plants App release
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+Unit=plants-app-deploy.service
+
+[Install]
+WantedBy=timers.target

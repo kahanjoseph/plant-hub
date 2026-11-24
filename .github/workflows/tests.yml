@@ -1,4 +1,4 @@
-name: tests
+name: Plants CI and release
 
 on:
   push:
@@ -9,9 +9,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   ci:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['8.4', '8.5']
     services:
       postgres:
         image: postgres:18
@@ -42,11 +49,12 @@ jobs:
             app/Deer/detect.py deploy/*.py tests/Benchmarks/deer/*.py
           python3 -B tests/Benchmarks/deer/replay.py --help
           python3 -B -m unittest discover -s tests/Unit -p 'test_*.py'
+          bash deploy/test-yoga-release.sh
 
       - name: Setup PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
-          php-version: '8.4'
+          php-version: ${{ matrix.php }}
           extensions: pdo_pgsql
           tools: composer:v2
           coverage: none
@@ -57,7 +65,14 @@ jobs:
           node-version: '22'
 
       - name: Setup Application
-        run: composer setup
+        run: |
+          composer install --no-interaction --prefer-dist
+          cp .env.example .env
+          php artisan key:generate --no-interaction
+          touch database/database.sqlite
+          php artisan migrate --force --no-interaction
+          npx --yes npm@11.19.1 ci
+          npm run build
 
       - name: Check deer tracking on PostgreSQL
         env:
@@ -70,3 +85,27 @@ jobs:
 
       - name: Run CI Checks
         run: composer ci:check
+
+      - name: Package the Yoga release
+        if: matrix.php == '8.5'
+        run: |
+          composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+          mkdir -p "$RUNNER_TEMP/plants-release"
+          git archive "$GITHUB_SHA" app bootstrap config database deploy public resources routes artisan composer.json composer.lock \
+            | tar -xf - -C "$RUNNER_TEMP/plants-release"
+          cp -a vendor "$RUNNER_TEMP/plants-release/"
+          cp -a public/build "$RUNNER_TEMP/plants-release/public/"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/plants-release/REVISION"
+          test -f "$RUNNER_TEMP/plants-release/public/build/manifest.json"
+          test -z "$(find "$RUNNER_TEMP/plants-release" ! -type f ! -type d -print -quit)"
+          tar -czf "$RUNNER_TEMP/plants-release.tar.gz" -C "$RUNNER_TEMP/plants-release" .
+
+      - name: Publish the Yoga release artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.php == '8.5'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plants-yoga-${{ github.sha }}
+          path: ${{ runner.temp }}/plants-release.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

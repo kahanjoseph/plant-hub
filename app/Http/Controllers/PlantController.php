@@ -2,26 +2,28 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Plant;
 use App\Http\Requests\StorePlantRequest;
 use App\Http\Requests\UpdatePlantRequest;
+use App\Models\Plant;
 use Inertia\Inertia;
+use Inertia\Response;
 
 class PlantController extends Controller
 {
     /**
      * Display a listing of the resource.
      */
-    public function index()
+    public function index(): Response
     {
         $plants = Plant::all();
+
         return Inertia::render('plants/Index', ['plants' => $plants]);
     }
 
     /**
      * Show the form for creating a new resource.
      */
-    public function create()
+    public function create(): void
     {
         //
     }
@@ -29,7 +31,7 @@ class PlantController extends Controller
     /**
      * Store a newly created resource in storage.
      */
-    public function store(StorePlantRequest $request)
+    public function store(StorePlantRequest $request): void
     {
         //
     }
@@ -37,7 +39,7 @@ class PlantController extends Controller
     /**
      * Display the specified resource.
      */
-    public function show(Plant $plant)
+    public function show(Plant $plant): void
     {
         //
     }
@@ -45,7 +47,7 @@ class PlantController extends Controller
     /**
      * Show the form for editing the specified resource.
      */
-    public function edit(Plant $plant)
+    public function edit(Plant $plant): void
     {
         //
     }
@@ -53,7 +55,7 @@ class PlantController extends Controller
     /**
      * Update the specified resource in storage.
      */
-    public function update(UpdatePlantRequest $request, Plant $plant)
+    public function update(UpdatePlantRequest $request, Plant $plant): void
     {
         //
     }
@@ -61,7 +63,7 @@ class PlantController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(Plant $plant)
+    public function destroy(Plant $plant): void
     {
         //
     }

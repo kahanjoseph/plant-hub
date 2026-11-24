@@ -2,10 +2,10 @@
 
 namespace App\Models;
 
+use Database\Factories\NoteFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
-use Database\Factories\NoteFactory;
 
 class Note extends Model
 {
@@ -14,6 +14,7 @@ class Note extends Model
 
     protected $table = 'notes';
 
+    /** @return BelongsTo<Plant, $this> */
     public function plant(): BelongsTo
     {
         return $this->belongsTo(Plant::class);

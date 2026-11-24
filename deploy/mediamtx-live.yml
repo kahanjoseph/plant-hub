@@ -10,7 +10,7 @@ srt: false
 moq: false
 
 paths:
-  camera-01:
-    source: rtsp://127.0.0.1:18554/camera-01
-    rtspTransport: tcp
-    sourceOnDemand: true
+    camera-01:
+        source: rtsp://127.0.0.1:18554/camera-01
+        rtspTransport: tcp
+        sourceOnDemand: true

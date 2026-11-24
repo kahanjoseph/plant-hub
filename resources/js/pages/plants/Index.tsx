@@ -1,4 +1,4 @@
-import { Link } from '@inertiajs/react'
+import { Link } from '@inertiajs/react';
 
 export default function Plants({ plants }: { plants: any[] }) {
     return (
@@ -12,5 +12,5 @@ export default function Plants({ plants }: { plants: any[] }) {
                 ))}
             </ul>
         </div>
-    )
+    );
 }

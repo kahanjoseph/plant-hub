@@ -1,38 +1,5 @@
-import { Head, Link, router, useForm } from '@inertiajs/react';
-import { useRef, useState } from 'react';
-import { ArchivePlayer } from '@/components/deer/archive-player';
-import { ArchiveRangePicker } from '@/components/deer/archive-range-picker';
-import InputError from '@/components/input-error';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '@/components/ui/select';
-import { localInput, recordingTime as dateFormat } from '@/lib/archive-review';
-import type { RecordedInterval, ReviewRange } from '@/lib/archive-review';
-import {
-    cameraTest,
-    clip,
-    deleteClip,
-    live,
-    review,
-    store,
-} from '@/routes/deer';
+import type { RecordedInterval } from '@/lib/archive-review';
 
-type Playback = (
-    | {
-          kind: 'range';
-          range: ReviewRange;
-          startAt?: number;
-          autoplay?: boolean;
-      }
-    | { kind: 'clip'; url: string }
-) & { id: number };
 type Sighting = {
     id: number;
     started_at: string;
@@ -67,7 +34,20 @@ export default function DeerIndex({
     return (
         <div>
             <h1>Foobar Page</h1>
-            <pre>{JSON.stringify({ camera, canTestCamera, recordings, sightings, clipUsedBytes, clipBudgetBytes }, null, 2)}</pre>
+            <pre>
+                {JSON.stringify(
+                    {
+                        camera,
+                        canTestCamera,
+                        recordings,
+                        sightings,
+                        clipUsedBytes,
+                        clipBudgetBytes,
+                    },
+                    null,
+                    2,
+                )}
+            </pre>
         </div>
-    )
+    );
 }

@@ -52,7 +52,7 @@ class DeerController extends Controller
             'camera' => $camera?->only('id', 'name'),
             'canTestCamera' => CameraControls::configured() && Gate::allows('control-deer-camera'),
             'archive' => $camera === null ? [] : $archive->ranges($camera, now()->toImmutable()->subHours(48)),
-            'sightings' => $sightings?->through(fn(DeerSighting $sighting): array => $sighting->only([
+            'sightings' => $sightings?->through(fn (DeerSighting $sighting): array => $sighting->only([
                 'id',
                 'started_at',
                 'ended_at',
@@ -66,7 +66,6 @@ class DeerController extends Controller
             'clipBudgetBytes' => config()->integer('deer.clip_budget_bytes'),
         ]);
     }
-
 
     public function archive(Request $request, DeerCamera $camera, Archive $archive): StreamedResponse
     {

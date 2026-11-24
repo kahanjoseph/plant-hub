@@ -1,0 +1,13 @@
+[Unit]
+Description=Deploy the latest tested Plants App release
+Wants=network-online.target
+After=network-online.target postgresql.service plants-app-web.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/plants-app-deploy
+LoadCredential=github-token:/etc/plants-app/github-actions-token
+StateDirectory=plants-app-deploy
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=20min
