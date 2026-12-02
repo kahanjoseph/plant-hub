@@ -13,6 +13,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+try:
+    from app.Deer.training_frames import TrainingFrames, grid_sample
+except ImportError:  # Run as a script by systemd, with app/Deer on sys.path.
+    from training_frames import TrainingFrames, grid_sample
+
 WIDTH, HEIGHT, FPS = 960, 540, 2
 END_GRACE = 60
 CONFIRMATION_WINDOW = 2
@@ -249,6 +254,31 @@ def load_model():
     return SpeciesNet(MODEL, components="classifier", multiprocessing=False)
 
 
+def save_jpeg(pixels, path):
+    from PIL import Image
+
+    temporary = path.with_suffix(".part")
+    Image.frombytes("RGB", (WIDTH, HEIGHT), pixels).save(temporary, format="JPEG", quality=90)
+    temporary.replace(path)
+
+
+def training_frames(state_file, camera):
+    """Keep motion-event frames next to the detector state unless DEER_TRAINING_FRAMES=off."""
+    if os.environ.get("DEER_TRAINING_FRAMES", "on").casefold() == "off":
+        return None
+    root = Path(os.environ.get("DEER_TRAINING_FRAMES_PATH", state_file.parent / "training-frames"))
+    budget = float(os.environ.get("DEER_TRAINING_FRAMES_BUDGET_GB", "5")) * 1024 ** 3
+    return TrainingFrames(root, camera, budget, save_jpeg)
+
+
+def keep_training_frame(keeper, observed, pixels, confidence):
+    """Training frames must never stop detection, so storage errors are logged and skipped."""
+    try:
+        keeper.observe(observed, pixels, grid_sample(pixels, WIDTH, HEIGHT), confidence)
+    except OSError as error:
+        print(f"Training frame not saved: {type(error).__name__}: {error}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ffmpeg", default="ffmpeg")
@@ -263,13 +293,17 @@ def main():
         endpoint = os.environ["DEER_INGEST_URL"]
         token = os.environ["DEER_INGEST_TOKEN"]
         camera = os.environ.get("DEER_CAMERA_KEY", "camera-01")
+        keeper = training_frames(state_file, camera)
         threading.Thread(
             target=sightings.deliver_forever, args=(endpoint, token, camera), daemon=True,
         ).start()
         while True:
             try:
                 for _, observed, pixels in frames(source, False, args.ffmpeg):
-                    sightings.observe(observed, identify(model, pixels, image_file))
+                    confidence = identify(model, pixels, image_file)
+                    sightings.observe(observed, confidence)
+                    if keeper:
+                        keep_training_frame(keeper, observed, pixels, confidence)
             except (StreamError, OSError) as error:
                 print(f"Detector interrupted ({type(error).__name__}); reconnecting to the local stream.", flush=True)
             sightings.interrupt(time.time())
