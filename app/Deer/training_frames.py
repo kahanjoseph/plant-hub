@@ -1,10 +1,11 @@
 """Keep frames from every motion event (deer or not) as training data for a yard-specific deer model.
 
 The detector already decodes every frame, so motion is found on a coarse grid of those pixels in plain Python
-(no extra decoding, no numpy). Each motion event keeps a frame from just before it plus one frame a second
-while it lasts. A quiet scene keeps an idle frame only when it looks different from the last one (day/night,
-weather), so empty-scene examples cover each look of the yard without piling up duplicates. Frames go to
-<root>/<camera>/<YYYY-MM-DD>/ with a frames.jsonl line each, and the oldest days are pruned to a disk budget.
+(no extra decoding, no numpy). Parts of the view that move all the time (trees, clouds, the camera's clock) are
+learned per camera and ignored. Each motion event keeps a frame from just before it, one frame a second at first
+and then one every ten seconds while it keeps moving. A quiet scene keeps an idle frame only when it looks
+different from the last one (day/night, weather), so empty-scene examples don't pile up as duplicates. Frames go
+to <root>/<camera>/<YYYY-MM-DD>/ with a frames.jsonl line each, and the oldest days are pruned to a disk budget.
 """
 
 import json
@@ -19,9 +20,13 @@ CHANGE_LEVEL = 25  # Brightness difference (0-255) that counts a cell as changed
 MOTION_SHARE = 0.004  # About 33 changed cells: a deer far across the lawn, not sensor noise.
 LIGHTING_SHARE = 0.5  # Half the frame changing at once is the camera switching day/night or a flash.
 BACKGROUND_RATE = 0.05  # How quickly the background absorbs slow changes (dusk, shadows).
+BUSY_RATE = 0.001  # How quickly a cell is learned as always moving: a few minutes at the detector's pace.
+BUSY_LEVEL = 0.1  # Ignore cells that changed in more than about a tenth of recent frames.
 EVENT_GAP = 10  # Seconds without motion that end an event.
 MAX_EVENT_SECONDS = 300  # Split long events (rain, a swaying branch) so one never fills the budget.
-SAVE_INTERVAL = 1.0  # Seconds between kept frames during an event.
+SAVE_INTERVAL = 1.0  # Seconds between kept frames at the start of an event.
+EVENT_START_SECONDS = 15  # After this, frames are kept less often so a long event can't use up the hourly limit.
+LATE_SAVE_INTERVAL = 10.0  # Seconds between kept frames later in an event.
 SCENE_CHANGE_SHARE = 0.2  # Share of cells that must differ from the last idle frame (day/night, snow, rain).
 IDLE_INTERVAL = 60 * 60  # Minimum seconds between empty-scene frames, so flickering light can't flood them.
 HOURLY_FRAME_LIMIT = 900  # Safety cap for windy nights; resets each rolling hour.
@@ -43,21 +48,24 @@ class MotionDetector:
 
     def __init__(self):
         self.background = None
+        self.busy = None
 
     def update(self, cells):
-        """Return the share of changed cells, or 0 when the change looks like a lighting switch."""
+        """Return the share of changed cells outside always-moving areas, or 0 for a lighting switch."""
         if self.background is None or len(self.background) != len(cells):
             self.background = [float(value) for value in cells]
+            self.busy = [0.0] * len(cells)
             return 0.0
 
-        changed = sum(abs(value - base) > CHANGE_LEVEL for value, base in zip(cells, self.background))
-        share = changed / len(cells)
-        if share >= LIGHTING_SHARE:
+        changed = [abs(value - base) > CHANGE_LEVEL for value, base in zip(cells, self.background)]
+        if sum(changed) / len(cells) >= LIGHTING_SHARE:
             self.background = [float(value) for value in cells]
             return 0.0
 
         rate = BACKGROUND_RATE
         self.background = [base + (value - base) * rate for value, base in zip(cells, self.background)]
+        share = sum(change and busy < BUSY_LEVEL for change, busy in zip(changed, self.busy)) / len(cells)
+        self.busy = [busy + (change - busy) * BUSY_RATE for change, busy in zip(changed, self.busy)]
         return share
 
 
@@ -93,7 +101,7 @@ class TrainingFrames:
                     self.save(*self.previous, reason="before_motion")
             self.event["last_motion"] = observed
 
-        if self.event and (self.event["last_saved"] is None or observed - self.event["last_saved"] >= SAVE_INTERVAL):
+        if moving and self.save_due(observed):
             self.save(observed, pixels, share, deer_confidence, reason="motion")
             self.event["last_saved"] = observed
         elif self.event is None and self.scene_changed(observed, cells):
@@ -101,6 +109,13 @@ class TrainingFrames:
             self.last_idle = (observed, cells)
 
         self.previous = (observed, pixels, share, deer_confidence)
+
+    def save_due(self, observed):
+        """True when the current event should keep another frame: often at its start, then less often."""
+        if self.event["last_saved"] is None:
+            return True
+        early = observed - self.event["started"] < EVENT_START_SECONDS
+        return observed - self.event["last_saved"] >= (SAVE_INTERVAL if early else LATE_SAVE_INTERVAL)
 
     def scene_changed(self, observed, cells):
         """True for the first quiet frame, then only when the empty scene looks different from the last idle frame."""

@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from app.Deer import training_frames
@@ -8,6 +9,7 @@ from app.Deer.training_frames import (
     EVENT_GAP,
     HOURLY_FRAME_LIMIT,
     IDLE_INTERVAL,
+    LATE_SAVE_INTERVAL,
     MAX_EVENT_SECONDS,
     MotionDetector,
     TrainingFrames,
@@ -23,11 +25,6 @@ def moving(changed=20, position=0):
     """A frame where `changed` cells differ strongly from the quiet background (2% of the grid by default)."""
     start = position * changed
     return [100] * start + [200] * changed + [100] * (CELLS - start - changed)
-
-
-def walking(seconds):
-    """Motion that keeps moving, like an animal, so the background never absorbs it."""
-    return [(second, moving(position=index % 2), None) for index, second in enumerate(seconds)]
 
 
 class Recorder:
@@ -64,6 +61,17 @@ class MotionDetectorTest(unittest.TestCase):
         self.assertEqual(detector.update([250] * CELLS), 0.0)
         self.assertEqual(detector.update([250] * CELLS), 0.0)
 
+    def test_learns_to_ignore_a_swaying_tree_but_still_sees_an_animal_elsewhere(self):
+        detector = MotionDetector()
+        detector.update(QUIET)
+        for step in range(600):
+            share = detector.update(moving(position=step % 2))
+        self.assertEqual(share, 0.0)
+
+        animal = moving()
+        animal[500:520] = [200] * 20
+        self.assertEqual(detector.update(animal), 0.02)
+
 
 class TrainingFramesTest(unittest.TestCase):
     def test_keeps_the_frame_before_motion_and_one_frame_a_second_during_it(self):
@@ -86,9 +94,10 @@ class TrainingFramesTest(unittest.TestCase):
             events = {record["event_id"] for record in recorder.records() if record["event_id"]}
             self.assertEqual(len(events), 2)
 
-            # A swaying branch moves all the time: the event is cut so a new one starts.
+            # Motion that never stops: the event is cut so a new one starts.
             recorder = Recorder(directory + "/long")
-            recorder.feed([(0, QUIET, None)] + walking(range(1, MAX_EVENT_SECONDS + 3)))
+            recorder.keeper.motion.update = lambda cells: 0.02
+            recorder.feed([(second, QUIET, None) for second in range(0, MAX_EVENT_SECONDS + 3)])
             events = {record["event_id"] for record in recorder.records() if record["event_id"]}
             self.assertEqual(len(events), 2)
 
@@ -104,10 +113,21 @@ class TrainingFramesTest(unittest.TestCase):
             idle = [record["observed_at"] for record in recorder.records() if record["reason"] == "idle"]
             self.assertEqual(len(idle), 2)
 
+    def test_thins_out_long_events_so_constant_motion_never_reaches_the_hourly_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            recorder = Recorder(directory)
+            recorder.keeper.motion.update = lambda cells: 0.02
+            recorder.feed([(second, QUIET, None) for second in range(0, 3600)])
+
+            self.assertLess(len(recorder.written), HOURLY_FRAME_LIMIT)
+            saved = [datetime.fromisoformat(record["observed_at"]).timestamp() for record in recorder.records()]
+            self.assertLessEqual(max(after - before for before, after in zip(saved, saved[1:])), LATE_SAVE_INTERVAL)
+
     def test_stops_saving_for_the_rest_of_the_hour_at_the_safety_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             recorder = Recorder(directory)
-            recorder.feed([(0, QUIET, None)] + walking(range(1, HOURLY_FRAME_LIMIT + 100)))
+            for index in range(HOURLY_FRAME_LIMIT + 100):
+                recorder.keeper.save(index, b"pixels", 0.02, None, reason="motion")
 
             self.assertEqual(len(recorder.written), HOURLY_FRAME_LIMIT)
 
