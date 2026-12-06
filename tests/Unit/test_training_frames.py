@@ -1,135 +1,78 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 
-from app.Deer import training_frames
-from app.Deer.training_frames import (
-    EVENT_GAP,
-    HOURLY_FRAME_LIMIT,
-    IDLE_INTERVAL,
-    LATE_SAVE_INTERVAL,
-    MAX_EVENT_SECONDS,
-    MotionDetector,
-    TrainingFrames,
-    grid_sample,
-    prune,
-)
+from app.Deer.training_frames import DAILY_LIMITS, VISIT_GAP, VISIT_LIMIT, TrainingFrames, photo_kind, prune
 
-CELLS = 1000
-QUIET = [100] * CELLS
+BLANK = "id;;;;;;blank"
+VEHICLE = "id;;;;;;vehicle"
+HUMAN = "id;mammalia;primates;hominidae;homo;sapiens;human"
+DEER = "id;mammalia;cetartiodactyla;cervidae;odocoileus;virginianus;white-tailed deer"
+RABBIT = "id;mammalia;lagomorpha;leporidae;sylvilagus;floridanus;eastern cottontail"
+BIRD = "id;aves;;;;;bird"
 
 
-def moving(changed=20, position=0):
-    """A frame where `changed` cells differ strongly from the quiet background (2% of the grid by default)."""
-    start = position * changed
-    return [100] * start + [200] * changed + [100] * (CELLS - start - changed)
-
-
-class Recorder:
-    def __init__(self, directory, camera="camera-01", budget=10 ** 9):
-        self.written = []
-        self.directory = Path(directory)
-        self.keeper = TrainingFrames(self.directory, camera, budget, self.write, clock=lambda: 0)
-
-    def write(self, pixels, path):
-        path.write_bytes(b"jpeg")
-        self.written.append(path.name)
-
-    def feed(self, frames):
-        for observed, cells, confidence in frames:
-            self.keeper.observe(observed, b"pixels", cells, confidence)
-
-    def records(self):
-        return [json.loads(line) for log in sorted(self.directory.rglob("frames.jsonl")) for line in log.read_text().splitlines()]
-
-
-class GridSampleTest(unittest.TestCase):
-    def test_reads_the_green_channel_on_a_coarse_grid(self):
-        width, height = 4, 4
-        pixels = bytes(value for index in range(width * height) for value in (0, index, 0))
-
-        self.assertEqual(grid_sample(pixels, width, height, step=2), [0, 2, 8, 10])
-
-
-class MotionDetectorTest(unittest.TestCase):
-    def test_reports_small_changes_but_treats_a_whole_frame_change_as_lighting(self):
-        detector = MotionDetector()
-        self.assertEqual(detector.update(QUIET), 0.0)
-        self.assertEqual(detector.update(moving()), 0.02)
-        self.assertEqual(detector.update([250] * CELLS), 0.0)
-        self.assertEqual(detector.update([250] * CELLS), 0.0)
-
-    def test_learns_to_ignore_a_swaying_tree_but_still_sees_an_animal_elsewhere(self):
-        detector = MotionDetector()
-        detector.update(QUIET)
-        for step in range(600):
-            share = detector.update(moving(position=step % 2))
-        self.assertEqual(share, 0.0)
-
-        animal = moving()
-        animal[500:520] = [200] * 20
-        self.assertEqual(detector.update(animal), 0.02)
+class PhotoKindTest(unittest.TestCase):
+    def test_sorts_guesses_into_photo_kinds(self):
+        cases = [
+            ([(BLANK, 0.7), (DEER, 0.19)], "deer"),
+            ([(RABBIT, 0.8), (DEER, 0.01)], "animal"),
+            ([(BIRD, 0.6)], "animal"),
+            ([("id;;;;;;animal", 0.6)], "animal"),
+            ([(BLANK, 0.97), (DEER, 0.01)], "empty"),
+            ([(BLANK, 0.6), (HUMAN, 0.3)], None),
+            ([(HUMAN, 0.9)], None),
+            ([(VEHICLE, 0.9)], None),
+            ([], None),
+        ]
+        for guesses, kind in cases:
+            with self.subTest(guesses=guesses):
+                self.assertEqual(photo_kind(guesses), kind)
 
 
 class TrainingFramesTest(unittest.TestCase):
-    def test_keeps_the_frame_before_motion_and_one_frame_a_second_during_it(self):
-        with tempfile.TemporaryDirectory() as directory:
-            recorder = Recorder(directory)
-            recorder.feed([(0, QUIET, 0.0), (10, QUIET, 0.0)])
-            recorder.feed([(10.5 + step * 0.5, moving(), 0.4) for step in range(6)])
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.keeper = self.start()
 
-            reasons = [record["reason"] for record in recorder.records()]
-            self.assertEqual(reasons, ["idle", "before_motion", "motion", "motion", "motion"])
-            motion = [record for record in recorder.records() if record["reason"] != "idle"]
-            self.assertEqual(len({record["event_id"] for record in motion}), 1)
-            self.assertEqual(motion[1]["deer_confidence"], 0.4)
-            self.assertTrue(all(name.startswith("camera-01_1970") for name in recorder.written))
+    def start(self):
+        return TrainingFrames(self.root, "camera-01", 10 ** 9, lambda pixels, path: path.write_bytes(pixels))
 
-    def test_ends_events_after_a_quiet_gap_and_splits_very_long_ones(self):
-        with tempfile.TemporaryDirectory() as directory:
-            recorder = Recorder(directory)
-            recorder.feed([(0, QUIET, 0.0), (1, moving(), None), (1 + EVENT_GAP, QUIET, None), (30, moving(), None)])
-            events = {record["event_id"] for record in recorder.records() if record["event_id"]}
-            self.assertEqual(len(events), 2)
+    def feed(self, seconds, label, score=0.95):
+        for second in seconds:
+            self.keeper.observe(second, b"jpeg", [(label, score)])
 
-            # Motion that never stops: the event is cut so a new one starts.
-            recorder = Recorder(directory + "/long")
-            recorder.keeper.motion.update = lambda cells: 0.02
-            recorder.feed([(second, QUIET, None) for second in range(0, MAX_EVENT_SECONDS + 3)])
-            events = {record["event_id"] for record in recorder.records() if record["event_id"]}
-            self.assertEqual(len(events), 2)
+    def kinds(self):
+        return [json.loads(line)["kind"] for log in self.root.rglob("frames.jsonl") for line in log.read_text().splitlines()]
 
-    def test_keeps_idle_frames_only_when_the_quiet_scene_changes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            recorder = Recorder(directory)
-            night = [30] * CELLS
-            recorder.feed([(second, QUIET, 0.0) for second in range(0, IDLE_INTERVAL * 3, 60)])
-            # Dusk: the camera switches to night shortly after an idle frame, then stays dark.
-            switch = IDLE_INTERVAL * 3
-            recorder.feed([(switch + second, night, 0.0) for second in range(0, IDLE_INTERVAL * 3, 60)])
+    def test_keeps_a_photo_every_ten_seconds_up_to_the_visit_limit(self):
+        self.feed(range(0, 30), DEER)
+        self.assertEqual(self.kinds(), ["deer"] * 3)
 
-            idle = [record["observed_at"] for record in recorder.records() if record["reason"] == "idle"]
-            self.assertEqual(len(idle), 2)
+        self.feed(range(30, 1000), DEER)
+        self.assertEqual(len(self.kinds()), VISIT_LIMIT)
 
-    def test_thins_out_long_events_so_constant_motion_never_reaches_the_hourly_limit(self):
-        with tempfile.TemporaryDirectory() as directory:
-            recorder = Recorder(directory)
-            recorder.keeper.motion.update = lambda cells: 0.02
-            recorder.feed([(second, QUIET, None) for second in range(0, 3600)])
+        self.feed([999 + VISIT_GAP], DEER)
+        self.assertEqual(len(self.kinds()), VISIT_LIMIT + 1)
 
-            self.assertLess(len(recorder.written), HOURLY_FRAME_LIMIT)
-            saved = [datetime.fromisoformat(record["observed_at"]).timestamp() for record in recorder.records()]
-            self.assertLessEqual(max(after - before for before, after in zip(saved, saved[1:])), LATE_SAVE_INTERVAL)
+    def test_keeps_four_empty_scenes_a_day_and_ignores_people_and_vehicles(self):
+        self.feed(range(0, 24 * 3600, 60), BLANK)
+        self.feed(range(0, 3600, 60), HUMAN)
+        self.feed(range(0, 3600, 60), VEHICLE)
 
-    def test_stops_saving_for_the_rest_of_the_hour_at_the_safety_limit(self):
-        with tempfile.TemporaryDirectory() as directory:
-            recorder = Recorder(directory)
-            for index in range(HOURLY_FRAME_LIMIT + 100):
-                recorder.keeper.save(index, b"pixels", 0.02, None, reason="motion")
+        self.assertEqual(self.kinds(), ["empty"] * 4)
 
-            self.assertEqual(len(recorder.written), HOURLY_FRAME_LIMIT)
+    def test_daily_limit_survives_a_restart_and_leaves_room_for_deer(self):
+        self.feed(range(0, 90 * 120, 120), RABBIT)
+        self.keeper = self.start()
+        self.feed(range(20000, 20000 + 20 * 120, 120), RABBIT)
+        self.feed([30000], DEER)
+
+        self.assertEqual(self.kinds().count("animal"), DAILY_LIMITS["animal"])
+        self.assertEqual(self.kinds().count("deer"), 1)
 
 
 class PruneTest(unittest.TestCase):
