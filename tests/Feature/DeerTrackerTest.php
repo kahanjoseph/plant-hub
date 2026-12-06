@@ -1,5 +1,6 @@
 <?php
 
+use App\Deer\Archive;
 use App\Jobs\SaveDeerClip;
 use App\Jobs\SendDeerAlert;
 use App\Models\DeerCamera;
@@ -257,6 +258,47 @@ it('can save a missed deer without alerting and correct a false positive', funct
     $sighting = DeerSighting::factory()->for($camera, 'camera')->create();
     $this->patch(route('deer.review', $sighting), ['review_status' => 'false-positive'])->assertRedirect();
     expect($sighting->refresh()->review_status)->toBe('false-positive');
+});
+
+it('saves a sighting clip by copying the archived camera video', function (): void {
+    $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'deer-'.Str::uuid();
+    config(['deer.clips_path' => $directory, 'deer.reserve_bytes' => 0]);
+    $camera = DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    $sighting = DeerSighting::factory()->for($camera, 'camera')->create([
+        'started_at' => '2026-12-06 06:38:56',
+        'ended_at' => '2026-12-06 06:40:51',
+    ]);
+    $media = 'sighting MP4 bytes';
+    Http::preventStrayRequests();
+    Http::fake([
+        'http://127.0.0.1:19996/list?*' => Http::response([
+            ['start' => '2026-12-06T06:38:51Z', 'duration' => 125],
+        ]),
+    ]);
+    Process::fake(function (PendingProcess $process) use ($media): FakeProcessResult {
+        File::put($process->command[array_key_last($process->command)], $media);
+
+        return Process::result();
+    });
+
+    try {
+        (new SaveDeerClip($sighting->id))->handle(app(Archive::class));
+
+        Process::assertRan(function (PendingProcess $process): bool {
+            $videoCodecOption = array_search('-c:v', $process->command, true);
+
+            return $videoCodecOption !== false && $process->command[$videoCodecOption + 1] === 'copy';
+        });
+        Http::assertSentCount(1);
+        $this->assertDatabaseHas('deer_sightings', [
+            'id' => $sighting->id,
+            'clip_status' => 'ready',
+            'clip_bytes' => strlen($media),
+        ]);
+        expect(File::get($sighting->clipPath()))->toBe($media);
+    } finally {
+        File::deleteDirectory($directory);
+    }
 });
 
 it('serves a saved clip after the archive expires and deletes only the clip on request', function (): void {

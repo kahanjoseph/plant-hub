@@ -100,7 +100,7 @@ class SaveDeerClip implements ShouldQueue
             $result = Process::timeout(240)->run([
                 config()->string('deer.ffmpeg'), '-nostdin', '-loglevel', 'error', '-y', '-threads', '2',
                 '-i', $url, '-map', '0:v:0', '-map', '0:a?',
-                '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+                '-c:v', 'copy',
                 '-c:a', 'aac', '-movflags', '+faststart', '-fs', (string) $remaining, '-f', 'mp4', $partial,
             ]);
 
