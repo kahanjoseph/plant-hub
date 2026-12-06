@@ -5,7 +5,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app.Deer.detect import END_GRACE, Sightings, deer_confidence
+from app.Deer.detect import END_GRACE, PERSON_HOLD_SECONDS, Sightings, deer_confidence
 
 
 class IngestServer:
@@ -70,6 +70,84 @@ class DeerDetectorTest(unittest.TestCase):
                 self.assertEqual(end["event_id"], start["event_id"])
                 self.assertEqual(end["observed_at"], "1970-01-01T00:00:13+00:00")
                 self.assertNotIn("trigger_rule", end)
+
+    def test_logs_both_predictions_when_they_confirm_one_sighting(self):
+        sightings = Sightings(camera="camera-01")
+        deer = "id;mammalia;artiodactyla;cervidae;odocoileus;virginianus;white-tailed deer"
+        person = "id;mammalia;primates;hominidae;homo;sapiens;human"
+        first = {"detections": [{"raw_classifications": {"classes": [deer, person], "scores": [0.66, 0.25]}}]}
+        second = {"detections": [{"raw_classifications": {"classes": [deer], "scores": [0.91]}}]}
+
+        with self.assertLogs("app.Deer.detect", level="INFO") as logs:
+            sightings.observe(10, deer_confidence(first), first)
+            sightings.observe(11, deer_confidence(second), second)
+            sightings.observe(12, 0.98)
+
+        message, = logs.records
+        record = json.loads(message.getMessage())
+        self.assertEqual(record["event"], "deer_sighting_triggered")
+        self.assertEqual(record["event_id"], sightings.state["pending"][0]["event_id"])
+        self.assertEqual(record["camera"], "camera-01")
+        self.assertEqual(record["trigger_rule"], "one_at_85_one_at_65")
+        self.assertEqual(record["frames"], [
+            {
+                "observed_at": "1970-01-01T00:00:10+00:00",
+                "deer_confidence": 0.66,
+                "classifications": [{"label": deer, "score": 0.66}, {"label": person, "score": 0.25}],
+            },
+            {
+                "observed_at": "1970-01-01T00:00:11+00:00",
+                "deer_confidence": 0.91,
+                "classifications": [{"label": deer, "score": 0.91}],
+            },
+        ])
+
+    def test_blocks_and_logs_a_deer_candidate_after_two_human_classifications(self):
+        sightings = Sightings(camera="camera-01")
+        sightings.observe(0, 0, self.human_prediction(0.7589))
+        sightings.observe(0.5, 0, self.human_prediction(0.5025))
+        sightings.observe(1, 0, self.human_prediction(0.6811))
+
+        with self.assertLogs("app.Deer.detect", level="INFO") as logs:
+            sightings.observe(3.5, 0.7887)
+            sightings.observe(4, 0.797)
+
+        self.assertEqual(sightings.state, {"active": None, "pending": []})
+        message, = logs.records
+        record = json.loads(message.getMessage())
+        self.assertEqual(record["event"], "deer_sighting_blocked_person")
+        self.assertEqual(record["camera"], "camera-01")
+        self.assertEqual([frame["classifications"][0]["score"] for frame in record["person_frames"]], [0.7589, 0.6811])
+
+    def test_saves_a_deer_after_an_isolated_human_classification(self):
+        sightings = Sightings()
+        sightings.observe(0, 0, self.human_prediction(0.9))
+        sightings.observe(2.5, 0, self.human_prediction(0.9))
+
+        sightings.observe(3, 0.699)
+        sightings.observe(3.5, 0.951)
+
+        event, = sightings.state["pending"]
+        self.assertEqual(event["observed_at"], "1970-01-01T00:00:03+00:00")
+
+    def test_releases_the_person_hold_after_its_window_or_a_stream_disconnect(self):
+        for disconnect in (False, True):
+            with self.subTest(disconnect=disconnect):
+                sightings = Sightings()
+                sightings.observe(0, 0, self.human_prediction(0.9))
+                sightings.observe(1, 0, self.human_prediction(0.9))
+                if disconnect:
+                    sightings.interrupt(2)
+                later = 2 if disconnect else 1 + PERSON_HOLD_SECONDS + 0.5
+
+                sightings.observe(later, 0.8)
+                sightings.observe(later + 0.5, 0.8)
+
+                event, = sightings.state["pending"]
+                self.assertEqual(event["type"], "start")
+
+    def human_prediction(self, confidence):
+        return {"detections": [{"raw_classifications": {"classes": ["human"], "scores": [confidence]}}]}
 
     def test_requires_two_consecutive_deer_scores_within_two_seconds(self):
         cases = [

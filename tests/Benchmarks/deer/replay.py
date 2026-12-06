@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from app.Deer.detect import FPS, Sightings, frames, identify, load_model
+from app.Deer.detect import FPS, Sightings, frames, load_model, observe_frame
 
 
 def check_clip(clip, expected, first_visible, model, image_file, ffmpeg):
@@ -19,7 +19,7 @@ def check_clip(clip, expected, first_visible, model, image_file, ffmpeg):
         decoded += 1
         if first_visible_at is None and first_visible is not None and number / FPS >= first_visible:
             first_visible_at = observed - (number / FPS - first_visible)
-        sightings.observe(observed, identify(model, pixels, image_file))
+        observe_frame(sightings, model, observed, pixels, image_file)
         if first_event_at is None and sightings.state["pending"]:
             first_event_at = time.time()
 

@@ -1,12 +1,14 @@
 import argparse
 import http.client
 import json
+import logging
 import os
 import subprocess
 import tempfile
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -24,36 +26,68 @@ CONFIRMATION_WINDOW = 2
 STANDARD_CONFIDENCE = 0.75
 STRONG_CONFIDENCE = 0.85
 SUPPORTING_CONFIDENCE = 0.65
+PERSON_CONFIDENCE = 0.65
+PERSON_HOLD_SECONDS = 6
 DELIVERY_TIMEOUT = 1.5
 DELIVERY_RETRY = 5
 REJECTED_STATUSES = {400, 409, 422}
 MODEL = "kaggle:google/speciesnet/pyTorch/v4.0.3b/1"
+logger = logging.getLogger(__name__)
 
 
 class StreamError(RuntimeError):
     """The FFmpeg decoder stopped producing frames."""
 
 
-def deer_confidence(prediction):
-    """Return the deer score of SpeciesNet's top class, or None when it gave no classification."""
+def species_guesses(prediction):
+    """Return SpeciesNet's (label, score) guesses for the frame, best first."""
     detection = next(iter(prediction.get("detections", [])), {})
     classification = detection.get("raw_classifications", {})
-    labels = classification.get("classes", [])
-    scores = classification.get("scores", [])
-    if not labels or not scores:
+    scores = map(float, classification.get("scores", []))
+    return list(zip(classification.get("classes", []), scores))
+
+
+def deer_confidence(prediction):
+    """Return the deer score of SpeciesNet's top class, or None when it gave no classification."""
+    guesses = species_guesses(prediction)
+    if not guesses:
         return None
 
-    taxonomy = labels[0].casefold().split(";")
-    return float(scores[0]) if len(taxonomy) >= 5 and taxonomy[4] == "odocoileus" else 0.0
+    label, score = guesses[0]
+    taxonomy = label.casefold().split(";")
+    return score if len(taxonomy) >= 5 and taxonomy[4] == "odocoileus" else 0.0
+
+
+@dataclass
+class CandidateFrame:
+    observed: float
+    confidence: float
+    guesses: list[tuple[str, float]]
+
+    def is_person(self):
+        if not self.guesses:
+            return False
+        label, score = self.guesses[0]
+        return score >= PERSON_CONFIDENCE and label.casefold().rsplit(";", 1)[-1] == "human"
+
+    def log_data(self):
+        return {
+            "observed_at": datetime.fromtimestamp(self.observed, timezone.utc).isoformat(),
+            "deer_confidence": self.confidence,
+            "classifications": [{"label": label, "score": score} for label, score in self.guesses],
+        }
 
 
 class Sightings:
-    def __init__(self, path=None):
+    def __init__(self, path=None, *, camera=None):
         self.path = path
+        self.camera = camera
         self.lock = threading.RLock()
         self.changed = threading.Event()
         self.state = self.load()
         self.candidate = None
+        self.person_candidate = None
+        self.person_frames = None
 
     def load(self):
         empty = {"active": None, "pending": []}
@@ -99,15 +133,25 @@ class Sightings:
         """Forget the unconfirmed frame after a stream gap, keeping an active visit open within the grace period."""
         with self.lock:
             self.candidate = None
+            self.person_candidate = None
+            self.person_frames = None
             active = self.state["active"]
             if active and now - active["seen"] >= END_GRACE:
                 self.finish()
 
-    def observe(self, observed, confidence):
+    def observe(self, observed, confidence, prediction=None):
         if confidence is None:
             return
 
         with self.lock:
+            guesses = species_guesses(prediction)[:3] if prediction is not None else []
+            current = CandidateFrame(observed, confidence, guesses)
+            if current.is_person():
+                previous_person = self.person_candidate
+                if previous_person is not None and 0 <= observed - previous_person.observed <= CONFIRMATION_WINDOW:
+                    self.person_frames = (previous_person, current)
+                self.person_candidate = current
+
             active = self.state["active"]
             if active and observed - active["seen"] >= END_GRACE:
                 self.finish()
@@ -123,23 +167,42 @@ class Sightings:
             self.candidate = None
             if confidence < SUPPORTING_CONFIDENCE:
                 return
+            self.candidate = current
+            if previous is None or not 0 <= observed - previous.observed <= CONFIRMATION_WINDOW:
+                return
 
-            if previous is not None:
-                previous_at, previous_confidence = previous
-                trigger_rule = None
-                if 0 <= observed - previous_at <= CONFIRMATION_WINDOW:
-                    if min(previous_confidence, confidence) >= STANDARD_CONFIDENCE:
-                        trigger_rule = "two_at_75"
-                    elif max(previous_confidence, confidence) >= STRONG_CONFIDENCE:
-                        trigger_rule = "one_at_85_one_at_65"
+            if min(previous.confidence, confidence) >= STANDARD_CONFIDENCE:
+                trigger_rule = "two_at_75"
+            elif max(previous.confidence, confidence) >= STRONG_CONFIDENCE:
+                trigger_rule = "one_at_85_one_at_65"
+            else:
+                return
 
-                if trigger_rule is not None:
-                    self.state["active"] = {"id": str(uuid4()), "seen": observed}
-                    self.event("start", previous_at, max(previous_confidence, confidence), trigger_rule)
-                    self.save()
-                    return
+            if self.person_frames is not None and 0 <= observed - self.person_frames[-1].observed <= PERSON_HOLD_SECONDS:
+                self.candidate = None
+                self.log_confirmation(previous, current, trigger_rule, "deer_sighting_blocked_person", person_frames=self.person_frames)
+                return
 
-            self.candidate = (observed, confidence)
+            self.candidate = None
+            event_id = str(uuid4())
+            self.state["active"] = {"id": event_id, "seen": observed}
+            self.event("start", previous.observed, max(previous.confidence, confidence), trigger_rule)
+            self.save()
+            self.log_confirmation(previous, current, trigger_rule, "deer_sighting_triggered", event_id)
+
+    def log_confirmation(self, previous, current, trigger_rule, event, event_id=None, *, person_frames=None):
+        record = {
+            "event": event,
+            "camera": self.camera,
+            "model": MODEL,
+            "trigger_rule": trigger_rule,
+            "frames": [previous.log_data(), current.log_data()],
+        }
+        if event_id is not None:
+            record["event_id"] = event_id
+        if person_frames is not None:
+            record["person_frames"] = [frame.log_data() for frame in person_frames]
+        logger.info(json.dumps(record))
 
     def deliver(self, endpoint, token, camera):
         """Send pending events in order. Returns False when delivery should be retried later."""
@@ -230,8 +293,8 @@ def frames(source, replay, ffmpeg):
             thread.join(timeout=6)
 
 
-def identify(model, pixels, image_file):
-    """Return the frame's deer confidence, or None when SpeciesNet could not classify it."""
+def classify(model, pixels, image_file):
+    """Return SpeciesNet's prediction for the frame, empty when it could not classify it."""
     from PIL import Image
 
     Image.frombytes("RGB", (WIDTH, HEIGHT), pixels).save(image_file)
@@ -241,8 +304,14 @@ def identify(model, pixels, image_file):
     )
     prediction = result["predictions"][0]
     if "CLASSIFIER" in prediction.get("failures", []):
-        return None
-    return deer_confidence(prediction)
+        return {}
+    return prediction
+
+
+def observe_frame(sightings, model, observed, pixels, image_file):
+    prediction = classify(model, pixels, image_file)
+    sightings.observe(observed, deer_confidence(prediction), prediction)
+    return prediction
 
 
 def load_model():
@@ -284,15 +353,17 @@ def main():
     parser.add_argument("--ffmpeg", default="ffmpeg")
     args = parser.parse_args()
 
+    logging.basicConfig(format="%(message)s")
+    logger.setLevel(logging.INFO)
     model = load_model()
     with tempfile.TemporaryDirectory(prefix="deer-frame-") as directory:
         image_file = Path(directory) / "frame.jpg"
         state_file = Path(os.environ["DEER_STATE_PATH"])
-        sightings = Sightings(state_file)
         source = os.environ["DEER_DETECT_STREAM"]
         endpoint = os.environ["DEER_INGEST_URL"]
         token = os.environ["DEER_INGEST_TOKEN"]
         camera = os.environ.get("DEER_CAMERA_KEY", "camera-01")
+        sightings = Sightings(state_file, camera=camera)
         keeper = training_frames(state_file, camera)
         threading.Thread(
             target=sightings.deliver_forever, args=(endpoint, token, camera), daemon=True,
@@ -300,10 +371,9 @@ def main():
         while True:
             try:
                 for _, observed, pixels in frames(source, False, args.ffmpeg):
-                    confidence = identify(model, pixels, image_file)
-                    sightings.observe(observed, confidence)
+                    prediction = observe_frame(sightings, model, observed, pixels, image_file)
                     if keeper:
-                        keep_training_frame(keeper, observed, pixels, confidence)
+                        keep_training_frame(keeper, observed, pixels, deer_confidence(prediction))
             except (StreamError, OSError) as error:
                 print(f"Detector interrupted ({type(error).__name__}); reconnecting to the local stream.", flush=True)
             sightings.interrupt(time.time())
