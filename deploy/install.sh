@@ -99,6 +99,7 @@ QUEUE_CONNECTION=database
 DB_QUEUE_RETRY_AFTER=360
 MAIL_MAILER=log
 DEER_CLIPS_PATH=$data/clips
+DEER_TRAINING_FRAMES_PATH=$data/detector/training-frames
 DEER_INGEST_TOKEN=$(openssl rand -hex 32)
 DEER_TELEGRAM_ENABLED=false
 ENV

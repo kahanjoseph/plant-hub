@@ -2,11 +2,14 @@
 
 namespace App\Models;
 
+use App\Jobs\SaveDeerClip;
 use Carbon\CarbonImmutable;
 use Database\Factories\DeerSightingFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 
 /**
  * @property CarbonImmutable $started_at
@@ -41,5 +44,45 @@ class DeerSighting extends Model
     public function clipPath(): string
     {
         return config()->string('deer.clips_path').DIRECTORY_SEPARATOR.$this->id.'.mp4';
+    }
+
+    /**
+     * Record a deer the detector missed and queue saving its clip from the camera archive.
+     */
+    public static function recordMissed(int $cameraId, CarbonImmutable $startedAt, CarbonImmutable $endedAt): self
+    {
+        return DB::transaction(function () use ($cameraId, $startedAt, $endedAt): self {
+            $sighting = self::query()->create([
+                'deer_camera_id' => $cameraId,
+                'started_at' => $startedAt->utc(),
+                'ended_at' => $endedAt->utc(),
+                'review_status' => 'manual',
+                'alert_status' => 'skipped',
+                'clip_status' => 'pending',
+            ]);
+
+            SaveDeerClip::enqueue($sighting);
+
+            return $sighting;
+        });
+    }
+
+    /**
+     * Remove the saved clip to free space, keeping the sighting. Does nothing unless the clip is ready.
+     */
+    public function deleteClip(): void
+    {
+        DB::transaction(function (): void {
+            $current = self::query()->lockForUpdate()->findOrFail($this->id);
+            if ($current->clip_status !== 'ready') {
+                return;
+            }
+
+            $path = $current->clipPath();
+            abort_if(is_file($path) && ! File::delete($path), 503, 'The saved clip could not be removed.');
+            $current->update(['clip_status' => 'deleted', 'clip_bytes' => null]);
+        });
+
+        $this->refresh();
     }
 }

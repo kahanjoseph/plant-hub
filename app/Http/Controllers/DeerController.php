@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Deer\Archive;
 use App\Deer\CameraControls;
-use App\Jobs\SaveDeerClip;
 use App\Models\DeerCamera;
 use App\Models\DeerSighting;
 use Carbon\CarbonImmutable;
@@ -13,8 +12,6 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Process\Exceptions\ProcessTimedOutException;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
@@ -146,18 +143,11 @@ class DeerController extends Controller
             'ended_at' => ['required', 'date', 'after:started_at', 'before_or_equal:now'],
         ]);
 
-        DB::transaction(function () use ($data): void {
-            $sighting = DeerSighting::query()->create([
-                'deer_camera_id' => $data['camera_id'],
-                'started_at' => CarbonImmutable::parse($data['started_at'])->utc(),
-                'ended_at' => CarbonImmutable::parse($data['ended_at'])->utc(),
-                'review_status' => 'manual',
-                'alert_status' => 'skipped',
-                'clip_status' => 'pending',
-            ]);
-
-            SaveDeerClip::enqueue($sighting);
-        });
+        DeerSighting::recordMissed(
+            (int) $data['camera_id'],
+            CarbonImmutable::parse($data['started_at']),
+            CarbonImmutable::parse($data['ended_at']),
+        );
 
         return back();
     }
@@ -180,16 +170,7 @@ class DeerController extends Controller
 
     public function deleteClip(DeerSighting $sighting): RedirectResponse
     {
-        DB::transaction(function () use ($sighting): void {
-            $current = DeerSighting::query()->lockForUpdate()->findOrFail($sighting->id);
-            if ($current->clip_status !== 'ready') {
-                return;
-            }
-
-            $path = $current->clipPath();
-            abort_if(is_file($path) && ! File::delete($path), 503, 'The saved clip could not be removed.');
-            $current->update(['clip_status' => 'deleted', 'clip_bytes' => null]);
-        });
+        $sighting->deleteClip();
 
         return back();
     }
