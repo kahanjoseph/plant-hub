@@ -4,6 +4,7 @@ use App\Http\Controllers\DeerCameraTestController;
 use App\Http\Controllers\DeerController;
 use App\Http\Controllers\DeerLiveController;
 use App\Http\Controllers\PlantController;
+use App\Http\Controllers\TaskController;
 use Illuminate\Support\Facades\Route;
 
 Route::inertia('/', 'welcome')->name('home');
@@ -11,6 +12,11 @@ Route::inertia('/', 'welcome')->name('home');
 Route::middleware(['auth', 'verified'])->group(function () {
     Route::inertia('dashboard', 'dashboard')->name('dashboard');
     Route::resource('plants', PlantController::class);
+
+    Route::prefix('tasks')->name('deer.')->group(function (): void {
+        Route::get('/', [TaskController::class, 'index'])->name('index');
+    });
+
 
     Route::prefix('deer')->name('deer.')->group(function (): void {
         Route::get('/', [DeerController::class, 'index'])->name('index');
