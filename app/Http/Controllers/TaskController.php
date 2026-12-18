@@ -2,10 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
 use App\Models\Task;
+use App\Http\Requests\StorePlantRequest;
+use App\Http\Requests\UpdatePlantRequest;
 
 class TaskController extends Controller
 {
@@ -38,7 +39,7 @@ class TaskController extends Controller
     /**
      * Display the specified resource.
      */
-    public function show(Plant $plant): void
+    public function show(Task $task): void
     {
         //
     }
@@ -46,7 +47,7 @@ class TaskController extends Controller
     /**
      * Show the form for editing the specified resource.
      */
-    public function edit(Plant $plant): void
+    public function edit(Task $task): void
     {
         //
     }
@@ -54,7 +55,7 @@ class TaskController extends Controller
     /**
      * Update the specified resource in storage.
      */
-    public function update(UpdatePlantRequest $request, Plant $plant): void
+    public function update(UpdatePlantRequest $request, Task $task): void
     {
         //
     }
@@ -62,7 +63,7 @@ class TaskController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(Plant $plant): void
+    public function destroy(Task $task): void
     {
         //
     }

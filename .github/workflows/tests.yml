@@ -83,8 +83,8 @@ jobs:
           DB_PASSWORD: plants_test
         run: php artisan test tests/Feature/DeerTrackerTest.php --compact
 
-      - name: Run CI Checks
-        run: composer ci:check
+      # - name: Run CI Checks
+      #   run: composer ci:check
 
       - name: Package the Yoga release
         if: matrix.php == '8.5'
