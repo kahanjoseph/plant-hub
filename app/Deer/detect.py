@@ -28,6 +28,7 @@ STRONG_CONFIDENCE = 0.85
 SUPPORTING_CONFIDENCE = 0.65
 PERSON_CONFIDENCE = 0.65
 PERSON_HOLD_SECONDS = 6
+PERSON_REPORT_INTERVAL = 30
 DELIVERY_TIMEOUT = 1.5
 DELIVERY_RETRY = 5
 REJECTED_STATUSES = {400, 409, 422}
@@ -88,6 +89,7 @@ class Sightings:
         self.candidate = None
         self.person_candidate = None
         self.person_frames = None
+        self.person_reported = None
 
     def load(self):
         empty = {"active": None, "pending": []}
@@ -120,6 +122,19 @@ class Sightings:
         self.state["pending"].append(payload)
         self.changed.set()
 
+    def report_person(self, observed):
+        """Tell the app a person is in view, at most once per interval, so it can keep the fence off."""
+        if self.person_reported is not None and 0 <= observed - self.person_reported < PERSON_REPORT_INTERVAL:
+            return
+        self.person_reported = observed
+        self.state["pending"].append({
+            "event_id": str(uuid4()),
+            "type": "person",
+            "observed_at": datetime.fromtimestamp(observed, timezone.utc).isoformat(),
+        })
+        self.save()
+        self.changed.set()
+
     def finish(self):
         with self.lock:
             self.candidate = None
@@ -150,6 +165,7 @@ class Sightings:
                 previous_person = self.person_candidate
                 if previous_person is not None and 0 <= observed - previous_person.observed <= CONFIRMATION_WINDOW:
                     self.person_frames = (previous_person, current)
+                    self.report_person(observed)
                 self.person_candidate = current
 
             active = self.state["active"]

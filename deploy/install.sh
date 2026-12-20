@@ -190,7 +190,7 @@ for unit in "$app"/deploy/systemd/*.service; do
     install -m 0644 "$unit" "/etc/systemd/system/$(basename "$unit")"
 done
 systemctl daemon-reload
-systemctl enable --now plants-app-php.service plants-app-web.service 'plants-app-queue@deer-alerts.service' 'plants-app-queue@deer-clips.service' 'plants-app-queue@deer-deterrents.service'
+systemctl enable --now plants-app-php.service plants-app-web.service 'plants-app-queue@deer-alerts.service' 'plants-app-queue@deer-clips.service' 'plants-app-queue@deer-deterrents.service' 'plants-app-queue@deer-fence.service'
 local_ca="$data/caddy/caddy/pki/authorities/local/root.crt"
 curl --silent --show-error --fail --max-time 10 \
     --retry 10 --retry-all-errors --retry-delay 1 --retry-max-time 20 \

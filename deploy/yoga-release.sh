@@ -13,7 +13,7 @@ ca=$root/var/lib/plants-app/caddy/caddy/pki/authorities/local/root.crt
 api=https://api.github.com/repos/kahanjoseph/plant-hub/actions
 account=plants-app
 php_service=plants-app-php.service
-workers=(plants-app-queue@deer-alerts.service plants-app-queue@deer-clips.service plants-app-queue@deer-deterrents.service)
+workers=(plants-app-queue@deer-alerts.service plants-app-queue@deer-clips.service plants-app-queue@deer-deterrents.service plants-app-queue@deer-fence.service)
 
 exec 9>"$state/deploy.lock"
 flock -n 9 || exit 0

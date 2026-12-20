@@ -4,9 +4,11 @@ namespace App\Http\Controllers;
 
 use App\Deer\CameraControls;
 use App\Deer\Deterrent;
+use App\Deer\Fence;
 use App\Jobs\RunDeerDeterrent;
 use App\Jobs\SaveDeerClip;
 use App\Jobs\SendDeerAlert;
+use App\Jobs\SwitchDeerFence;
 use App\Models\DeerCamera;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
@@ -30,11 +32,21 @@ class DeerEventController extends Controller
         $data = $request->validate([
             'camera' => ['required', 'string', 'max:100'],
             'event_id' => ['required', 'uuid'],
-            'type' => ['required', 'in:start,end'],
+            'type' => ['required', 'in:start,end,person'],
             'observed_at' => ['required', 'date'],
             'confidence' => ['required_if:type,start', 'nullable', 'numeric', 'between:0,1'],
             'trigger_rule' => ['exclude_unless:type,start', 'nullable', 'string', 'in:two_at_75,one_at_85_one_at_65'],
         ]);
+
+        if ($data['type'] === 'person') {
+            DeerCamera::query()->where('stream_key', $data['camera'])->firstOrFail();
+            Fence::recordHuman(CarbonImmutable::parse($data['observed_at'])->utc());
+            if (Fence::configured()) {
+                SwitchDeerFence::turnOff();
+            }
+
+            return response()->noContent();
+        }
 
         DB::transaction(function () use ($data): void {
             $camera = DeerCamera::query()->where('stream_key', $data['camera'])->lockForUpdate()->firstOrFail();
@@ -67,6 +79,10 @@ class DeerEventController extends Controller
                     RunDeerDeterrent::enqueue($sighting, $armed);
                 }
 
+                if ($camera->stream_key === CameraControls::STREAM_KEY && Fence::mayRun() && Deterrent::isFresh($observedAt)) {
+                    SwitchDeerFence::turnOnFor($sighting);
+                }
+
                 return;
             }
 
@@ -75,6 +91,9 @@ class DeerEventController extends Controller
                 abort_if($observedAt->lt($sighting->started_at), 422, 'Sighting end precedes its start.');
                 $sighting->update(['ended_at' => $observedAt, 'clip_status' => 'pending']);
                 SaveDeerClip::enqueue($sighting);
+                if (Fence::configured() && $camera->stream_key === CameraControls::STREAM_KEY) {
+                    SwitchDeerFence::turnOff();
+                }
             }
         }, attempts: 3);
 

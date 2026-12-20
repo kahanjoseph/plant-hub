@@ -5,7 +5,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app.Deer.detect import END_GRACE, PERSON_HOLD_SECONDS, Sightings, deer_confidence
+from app.Deer.detect import END_GRACE, PERSON_HOLD_SECONDS, PERSON_REPORT_INTERVAL, Sightings, deer_confidence
 
 
 class IngestServer:
@@ -112,7 +112,8 @@ class DeerDetectorTest(unittest.TestCase):
             sightings.observe(3.5, 0.7887)
             sightings.observe(4, 0.797)
 
-        self.assertEqual(sightings.state, {"active": None, "pending": []})
+        self.assertIsNone(sightings.state["active"])
+        self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person"])
         message, = logs.records
         record = json.loads(message.getMessage())
         self.assertEqual(record["event"], "deer_sighting_blocked_person")
@@ -143,8 +144,24 @@ class DeerDetectorTest(unittest.TestCase):
                 sightings.observe(later, 0.8)
                 sightings.observe(later + 0.5, 0.8)
 
-                event, = sightings.state["pending"]
-                self.assertEqual(event["type"], "start")
+                self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person", "start"])
+
+    def test_reports_a_confirmed_person_once_per_interval(self):
+        sightings = Sightings()
+        sightings.observe(0, 0, self.human_prediction(0.9))
+        sightings.observe(5, 0, self.human_prediction(0.9))
+        self.assertEqual(sightings.state["pending"], [])
+
+        sightings.observe(5.5, 0, self.human_prediction(0.9))
+        sightings.observe(6, 0, self.human_prediction(0.9))
+        sightings.observe(5.5 + PERSON_REPORT_INTERVAL, 0, self.human_prediction(0.9))
+        sightings.observe(6 + PERSON_REPORT_INTERVAL, 0, self.human_prediction(0.9))
+
+        reports = sightings.state["pending"]
+        self.assertEqual([event["type"] for event in reports], ["person", "person"])
+        self.assertEqual(reports[0]["observed_at"], "1970-01-01T00:00:05.500000+00:00")
+        self.assertEqual(reports[1]["observed_at"], "1970-01-01T00:00:36+00:00")
+        self.assertNotEqual(reports[0]["event_id"], reports[1]["event_id"])
 
     def human_prediction(self, confidence):
         return {"detections": [{"raw_classifications": {"classes": ["human"], "scores": [confidence]}}]}
