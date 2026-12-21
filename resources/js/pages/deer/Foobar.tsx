@@ -5,7 +5,7 @@ type Sighting = {
     started_at: string;
     ended_at: string | null;
     confidence: number | null;
-    trigger_rule: 'two_at_75' | 'one_at_85_one_at_65' | null;
+    trigger_rule: 'two_at_75' | 'one_at_85_one_at_65' | 'one_at_90' | null;
     review_status: string;
     alert_status: string;
     clip_status: string;

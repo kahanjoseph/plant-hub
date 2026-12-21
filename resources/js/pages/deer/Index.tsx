@@ -38,7 +38,7 @@ type Sighting = {
     started_at: string;
     ended_at: string | null;
     confidence: number | null;
-    trigger_rule: 'two_at_75' | 'one_at_85_one_at_65' | null;
+    trigger_rule: 'two_at_75' | 'one_at_85_one_at_65' | 'one_at_90' | null;
     review_status: string;
     alert_status: string;
     clip_status: string;
@@ -369,6 +369,8 @@ export default function DeerIndex({
                                     {sighting.trigger_rule ===
                                         'one_at_85_one_at_65' &&
                                         ' · Triggered by an 85%+ frame and a 65%+ frame'}
+                                    {sighting.trigger_rule === 'one_at_90' &&
+                                        ' · Triggered by one 90%+ frame'}
                                 </p>
                             </div>
                             <div className="flex flex-wrap gap-2">

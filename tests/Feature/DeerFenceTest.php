@@ -7,9 +7,12 @@ use App\Models\DeerCamera;
 use App\Models\DeerSighting;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -54,7 +57,7 @@ it('turns the fence on for a fresh deer only during its night hours', function (
     $this->withToken('test-token')->postJson(route('deer.events'), deerEvent('start'))->assertNoContent();
 
     $expected
-        ? Bus::assertDispatched(SwitchDeerFence::class, fn (SwitchDeerFence $job): bool => $job->on && $job->queue === 'deer-fence')
+        ? Bus::assertDispatchedSync(SwitchDeerFence::class, fn (SwitchDeerFence $job): bool => $job->on)
         : Bus::assertNotDispatched(SwitchDeerFence::class);
 })->with([
     'before the start' => ['2026-12-20 20:59', false],
@@ -73,6 +76,22 @@ it('keeps the fence off without failing the event when a window time is mistyped
     $this->withToken('test-token')->postJson(route('deer.events'), deerEvent('start'))->assertNoContent();
 
     Bus::assertNotDispatched(SwitchDeerFence::class);
+    expect(DeerSighting::query()->count())->toBe(1);
+});
+
+it('switches the plug as soon as the detector has its answer, and a plug failure does not fail the event', function (): void {
+    travelToLocal('2026-12-20 23:00');
+    Sleep::fake();
+    Exceptions::fake();
+    Bus::fake([SaveDeerClip::class]);
+    DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    Http::preventStrayRequests();
+    Http::fake(['192.0.2.49/*' => Http::sequence()->pushFailedConnection()->pushFailedConnection()]);
+
+    $this->withToken('test-token')->postJson(route('deer.events'), deerEvent('start'))->assertNoContent();
+
+    Http::assertSentCount(2);
+    Exceptions::assertReported(ConnectionException::class);
     expect(DeerSighting::query()->count())->toBe(1);
 });
 
@@ -161,6 +180,39 @@ it('leaves the fence off when the plug does not confirm its shutoff timer', func
     Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'Power'));
 });
 
+it('sends a lost plug command once more and still turns the fence on', function (): void {
+    travelToLocal('2026-12-20 23:00');
+    Sleep::fake();
+    Bus::fake([SwitchDeerFence::class]);
+    Http::preventStrayRequests();
+    Http::fake(['192.0.2.49/*' => Http::sequence()
+        ->pushFailedConnection()
+        ->push(['PulseTime1' => ['Set' => 220, 'Remaining' => 220]])
+        ->pushFailedConnection()
+        ->push(['POWER' => 'ON'])]);
+    $sighting = DeerSighting::factory()->for(DeerCamera::factory()->create(['stream_key' => 'camera-01']), 'camera')
+        ->create(['started_at' => now(), 'ended_at' => null]);
+
+    (new SwitchDeerFence(true, $sighting->id))->handle(app(Fence::class));
+
+    Http::assertSentCount(4);
+    Bus::assertDispatched(SwitchDeerFence::class, fn (SwitchDeerFence $job): bool => ! $job->on);
+});
+
+it('leaves the fence off when the plug misses both tries', function (): void {
+    travelToLocal('2026-12-20 23:00');
+    Sleep::fake();
+    Http::preventStrayRequests();
+    Http::fake(['192.0.2.49/*' => Http::sequence()->pushFailedConnection()->pushFailedConnection()]);
+    $sighting = DeerSighting::factory()->for(DeerCamera::factory()->create(['stream_key' => 'camera-01']), 'camera')
+        ->create(['started_at' => now(), 'ended_at' => null]);
+
+    expect(fn () => (new SwitchDeerFence(true, $sighting->id))->handle(app(Fence::class)))->toThrow(ConnectionException::class);
+
+    Http::assertSentCount(2);
+    Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'Power'));
+});
+
 it('converts the run time to the plug timer format', function (int $seconds, int $pulseTime): void {
     expect(Fence::pulseTime($seconds))->toBe($pulseTime);
 })->with([
@@ -185,6 +237,6 @@ it('fails the off job so it retries when the plug does not confirm', function ()
     Http::fake(['192.0.2.49/*' => Http::response(['POWER' => 'ON'])]);
 
     expect(fn () => (new SwitchDeerFence(false))->handle(app(Fence::class)))->toThrow(RuntimeException::class);
-    expect((new SwitchDeerFence(false))->tries())->toBe(24);
+    expect((new SwitchDeerFence(false))->tries)->toBe(24);
     Http::assertSent(fn (Request $request): bool => $request->url() === 'http://192.0.2.49/cm?cmnd=Power%20Off');
 });

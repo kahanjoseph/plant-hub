@@ -41,7 +41,7 @@ prepare_installation() {
 
     apt-get update
     apt-get install -y --no-install-recommends \
-        ca-certificates composer curl ffmpeg libgl1 nodejs npm postgresql python3-venv \
+        ca-certificates composer curl ffmpeg i965-va-driver intel-media-va-driver libgl1 nodejs npm postgresql python3-venv \
         php8.5-cli php8.5-curl php8.5-fpm php8.5-mbstring php8.5-pgsql php8.5-xml php8.5-zip
 
     work=$(mktemp -d)

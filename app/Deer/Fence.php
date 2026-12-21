@@ -3,11 +3,13 @@
 namespace App\Deer;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 /**
  * The electric fence in front of the deer camera, switched by a Tasmota plug.
@@ -125,9 +127,11 @@ class Fence
         }
     }
 
+    /** The plug's Wi-Fi is weak, so a lost request is sent once more after a short pause. */
     private function command(string $command): Response
     {
         return Http::connectTimeout(2)->timeout(3)
+            ->retry(2, 250, fn (Throwable $exception): bool => $exception instanceof ConnectionException)
             ->get(rtrim(config()->string('deer.fence.url'), '/').'/cm', ['cmnd' => $command])
             ->throw();
     }

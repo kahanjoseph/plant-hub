@@ -5,7 +5,10 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from app.Deer.detect import END_GRACE, PERSON_HOLD_SECONDS, PERSON_REPORT_INTERVAL, Sightings, deer_confidence
+from app.Deer.detect import (
+    CONFIRMATION_WINDOW, END_GRACE, PERSON_HOLD_SECONDS, PERSON_REPORT_INTERVAL, Sightings, decoder_command,
+    deer_confidence, gpu_decoder,
+)
 
 
 class IngestServer:
@@ -123,13 +126,13 @@ class DeerDetectorTest(unittest.TestCase):
     def test_saves_a_deer_after_an_isolated_human_classification(self):
         sightings = Sightings()
         sightings.observe(0, 0, self.human_prediction(0.9))
-        sightings.observe(2.5, 0, self.human_prediction(0.9))
+        sightings.observe(CONFIRMATION_WINDOW + 0.5, 0, self.human_prediction(0.9))
 
-        sightings.observe(3, 0.699)
-        sightings.observe(3.5, 0.951)
+        sightings.observe(5, 0.699)
+        sightings.observe(5.5, 0.951)
 
         event, = sightings.state["pending"]
-        self.assertEqual(event["observed_at"], "1970-01-01T00:00:03+00:00")
+        self.assertEqual(event["observed_at"], "1970-01-01T00:00:05+00:00")
 
     def test_releases_the_person_hold_after_its_window_or_a_stream_disconnect(self):
         for disconnect in (False, True):
@@ -166,12 +169,12 @@ class DeerDetectorTest(unittest.TestCase):
     def human_prediction(self, confidence):
         return {"detections": [{"raw_classifications": {"classes": ["human"], "scores": [confidence]}}]}
 
-    def test_requires_two_consecutive_deer_scores_within_two_seconds(self):
+    def test_requires_two_consecutive_deer_scores_within_the_window_below_ninety(self):
         cases = [
-            [(10, 0.99), (11, 0)],
+            [(10, 0.89), (11, 0)],
             [(10, 0.74), (11, 0.84)],
-            [(10, 0.99), (11, 0), (12, 0.67)],
-            [(10, 0.99), (12.1, 0.67)],
+            [(10, 0.89), (11, 0), (12, 0.67)],
+            [(10, 0.89), (10 + CONFIRMATION_WINDOW + 0.1, 0.67)],
         ]
         for frames in cases:
             with self.subTest(frames=frames):
@@ -180,9 +183,48 @@ class DeerDetectorTest(unittest.TestCase):
                     sightings.observe(observed, confidence)
                 self.assertEqual(sightings.state["pending"], [])
 
+    def test_pairs_frames_from_a_slow_classifier_up_to_four_seconds_apart(self):
+        sightings = Sightings()
+        sightings.observe(10, 0.80)
+        sightings.observe(14, 0.78)
+
+        start, = sightings.state["pending"]
+        self.assertEqual(start["trigger_rule"], "two_at_75")
+        self.assertEqual(start["observed_at"], "1970-01-01T00:00:10+00:00")
+
+    def test_starts_a_sighting_from_one_frame_at_ninety(self):
+        sightings = Sightings()
+        sightings.observe(10, 0.90)
+
+        start, = sightings.state["pending"]
+        self.assertEqual(start["type"], "start")
+        self.assertEqual(start["trigger_rule"], "one_at_90")
+        self.assertEqual(start["confidence"], 0.90)
+        self.assertEqual(start["observed_at"], "1970-01-01T00:00:10+00:00")
+
+    def test_keeps_a_two_frame_rule_when_the_second_frame_is_also_at_ninety(self):
+        sightings = Sightings()
+        sightings.observe(10, 0.80)
+        sightings.observe(11, 0.95)
+
+        start, = sightings.state["pending"]
+        self.assertEqual(start["trigger_rule"], "two_at_75")
+        self.assertEqual(start["observed_at"], "1970-01-01T00:00:10+00:00")
+
+    def test_blocks_a_one_frame_sighting_during_the_person_hold(self):
+        sightings = Sightings()
+        sightings.observe(0, 0, self.human_prediction(0.9))
+        sightings.observe(1, 0, self.human_prediction(0.9))
+
+        with self.assertLogs("app.Deer.detect", level="INFO"):
+            sightings.observe(2, 0.97)
+
+        self.assertIsNone(sightings.state["active"])
+        self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person"])
+
     def test_discards_partial_confirmation_on_disconnect(self):
         sightings = Sightings()
-        sightings.observe(10, 0.95)
+        sightings.observe(10, 0.89)
         sightings.finish()
         sightings.observe(12, 0.65)
 
@@ -277,3 +319,14 @@ class DeerDetectorTest(unittest.TestCase):
         sightings.observe(11, 0.9)
         sightings.finish()
         return sightings
+
+    def test_decodes_on_the_gpu_only_when_ffmpeg_can_open_it(self):
+        self.assertIsNone(gpu_decoder("ffmpeg-that-does-not-exist"))
+
+        software = decoder_command("rtsp://camera", False, "ffmpeg")
+        self.assertNotIn("-hwaccel", software)
+
+        gpu = decoder_command("rtsp://camera", False, "ffmpeg", "/dev/dri/renderD128")
+        hwaccel = gpu.index("-hwaccel")
+        self.assertEqual(gpu[hwaccel:hwaccel + 4], ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128"])
+        self.assertLess(hwaccel, gpu.index("-i"))

@@ -35,7 +35,7 @@ class DeerEventController extends Controller
             'type' => ['required', 'in:start,end,person'],
             'observed_at' => ['required', 'date'],
             'confidence' => ['required_if:type,start', 'nullable', 'numeric', 'between:0,1'],
-            'trigger_rule' => ['exclude_unless:type,start', 'nullable', 'string', 'in:two_at_75,one_at_85_one_at_65'],
+            'trigger_rule' => ['exclude_unless:type,start', 'nullable', 'string', 'in:two_at_75,one_at_85_one_at_65,one_at_90'],
         ]);
 
         if ($data['type'] === 'person') {

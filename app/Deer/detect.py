@@ -22,9 +22,10 @@ except ImportError:  # Run as a script by systemd, with app/Deer on sys.path.
 
 WIDTH, HEIGHT, FPS = 960, 540, 2
 END_GRACE = 60
-CONFIRMATION_WINDOW = 2
+CONFIRMATION_WINDOW = 4
 STANDARD_CONFIDENCE = 0.75
 STRONG_CONFIDENCE = 0.85
+SINGLE_FRAME_CONFIDENCE = 0.90
 SUPPORTING_CONFIDENCE = 0.65
 PERSON_CONFIDENCE = 0.65
 PERSON_HOLD_SECONDS = 6
@@ -32,6 +33,7 @@ PERSON_REPORT_INTERVAL = 30
 DELIVERY_TIMEOUT = 1.5
 DELIVERY_RETRY = 5
 REJECTED_STATUSES = {400, 409, 422}
+VAAPI_DEVICE = "/dev/dri/renderD128"
 MODEL = "kaggle:google/speciesnet/pyTorch/v4.0.3b/1"
 logger = logging.getLogger(__name__)
 
@@ -184,35 +186,35 @@ class Sightings:
             if confidence < SUPPORTING_CONFIDENCE:
                 return
             self.candidate = current
-            if previous is None or not 0 <= observed - previous.observed <= CONFIRMATION_WINDOW:
-                return
-
-            if min(previous.confidence, confidence) >= STANDARD_CONFIDENCE:
-                trigger_rule = "two_at_75"
-            elif max(previous.confidence, confidence) >= STRONG_CONFIDENCE:
-                trigger_rule = "one_at_85_one_at_65"
+            paired = previous is not None and 0 <= observed - previous.observed <= CONFIRMATION_WINDOW
+            if paired and min(previous.confidence, confidence) >= STANDARD_CONFIDENCE:
+                frames, trigger_rule = (previous, current), "two_at_75"
+            elif paired and max(previous.confidence, confidence) >= STRONG_CONFIDENCE:
+                frames, trigger_rule = (previous, current), "one_at_85_one_at_65"
+            elif confidence >= SINGLE_FRAME_CONFIDENCE:
+                frames, trigger_rule = (current,), "one_at_90"
             else:
                 return
 
             if self.person_frames is not None and 0 <= observed - self.person_frames[-1].observed <= PERSON_HOLD_SECONDS:
                 self.candidate = None
-                self.log_confirmation(previous, current, trigger_rule, "deer_sighting_blocked_person", person_frames=self.person_frames)
+                self.log_confirmation(frames, trigger_rule, "deer_sighting_blocked_person", person_frames=self.person_frames)
                 return
 
             self.candidate = None
             event_id = str(uuid4())
             self.state["active"] = {"id": event_id, "seen": observed}
-            self.event("start", previous.observed, max(previous.confidence, confidence), trigger_rule)
+            self.event("start", frames[0].observed, max(frame.confidence for frame in frames), trigger_rule)
             self.save()
-            self.log_confirmation(previous, current, trigger_rule, "deer_sighting_triggered", event_id)
+            self.log_confirmation(frames, trigger_rule, "deer_sighting_triggered", event_id)
 
-    def log_confirmation(self, previous, current, trigger_rule, event, event_id=None, *, person_frames=None):
+    def log_confirmation(self, frames, trigger_rule, event, event_id=None, *, person_frames=None):
         record = {
             "event": event,
             "camera": self.camera,
             "model": MODEL,
             "trigger_rule": trigger_rule,
-            "frames": [previous.log_data(), current.log_data()],
+            "frames": [frame.log_data() for frame in frames],
         }
         if event_id is not None:
             record["event_id"] = event_id
@@ -265,21 +267,39 @@ class Sightings:
             self.changed.wait(DELIVERY_RETRY)
 
 
-def frames(source, replay, ffmpeg):
+def gpu_decoder(ffmpeg, device=VAAPI_DEVICE):
+    """Return the VA-API device when FFmpeg can open it, so the GPU decodes and the CPU is left to the model."""
+    probe = [
+        ffmpeg, "-nostdin", "-loglevel", "error", "-init_hw_device", f"vaapi=gpu:{device}",
+        "-f", "lavfi", "-i", "nullsrc=s=64x64", "-frames:v", "1", "-f", "null", "-",
+    ]
+    try:
+        subprocess.run(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return device
+
+
+def decoder_command(source, replay, ffmpeg, gpu_device=None):
     input_options = ["-re"] if replay else [
         "-rtsp_transport", "tcp", "-timeout", "5000000",
         "-analyzeduration", "0", "-probesize", "32768",
     ]
+    if gpu_device:
+        input_options += ["-hwaccel", "vaapi", "-hwaccel_device", gpu_device]
     filters = (
         f"fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
         f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2"
     )
-    command = [
+    return [
         ffmpeg, "-nostdin", "-loglevel", "error", "-threads", "2",
         *input_options, "-i", source, "-an", "-vf", filters,
         "-c:v", "rawvideo", "-threads:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
     ]
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as decoder:
+
+
+def frames(source, replay, ffmpeg, gpu_device=None):
+    with subprocess.Popen(decoder_command(source, replay, ffmpeg, gpu_device), stdout=subprocess.PIPE) as decoder:
         size = WIDTH * HEIGHT * 3
         latest = deque(maxlen=1)
         finished = threading.Event()
@@ -379,6 +399,8 @@ def main():
         endpoint = os.environ["DEER_INGEST_URL"]
         token = os.environ["DEER_INGEST_TOKEN"]
         camera = os.environ.get("DEER_CAMERA_KEY", "camera-01")
+        gpu_device = gpu_decoder(args.ffmpeg)
+        print(f"Decoding {source} on the {'GPU (VA-API)' if gpu_device else 'CPU'}.", flush=True)
         sightings = Sightings(state_file, camera=camera)
         keeper = training_frames(state_file, camera)
         threading.Thread(
@@ -386,7 +408,7 @@ def main():
         ).start()
         while True:
             try:
-                for _, observed, pixels in frames(source, False, args.ffmpeg):
+                for _, observed, pixels in frames(source, False, args.ffmpeg, gpu_device):
                     prediction = observe_frame(sightings, model, observed, pixels, image_file)
                     if keeper:
                         keep_training_frame(keeper, observed, pixels, prediction)

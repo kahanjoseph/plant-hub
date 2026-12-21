@@ -10,8 +10,10 @@ use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Bus;
 
 /**
- * Turns the fence on for a fresh deer sighting, or off. Turning off retries
- * until the plug confirms, because a fence left on is the unsafe failure.
+ * Turns the fence on for a fresh deer sighting, or off. Turning on runs right
+ * after the detector gets its answer, without waiting for a queue worker.
+ * Turning off is queued and retries until the plug confirms, because a fence
+ * left on is the unsafe failure.
  */
 class SwitchDeerFence implements ShouldQueue
 {
@@ -21,22 +23,20 @@ class SwitchDeerFence implements ShouldQueue
 
     public int $timeout = 20;
 
+    public int $tries = 24;
+
     public function __construct(public bool $on, public ?int $sightingId = null) {}
 
     public static function turnOnFor(DeerSighting $sighting): void
     {
-        Bus::dispatch((new self(true, $sighting->id))->onConnection('database')->onQueue(self::QUEUE)->beforeCommit());
+        $job = new self(true, $sighting->id);
+        app()->terminating(fn () => rescue(fn () => Bus::dispatchSync($job)));
     }
 
     public static function turnOff(?int $delaySeconds = null): void
     {
         $job = (new self(false))->onConnection('database')->onQueue(self::QUEUE);
         Bus::dispatch($delaySeconds === null ? $job : $job->delay(now()->addSeconds($delaySeconds)));
-    }
-
-    public function tries(): int
-    {
-        return $this->on ? 1 : 24;
     }
 
     /** @return list<int> */
