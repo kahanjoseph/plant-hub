@@ -36,6 +36,12 @@ class DeerEventController extends Controller
             'observed_at' => ['required', 'date'],
             'confidence' => ['required_if:type,start', 'nullable', 'numeric', 'between:0,1'],
             'trigger_rule' => ['exclude_unless:type,start', 'nullable', 'string', 'in:two_at_75,one_at_85_one_at_65,one_at_90'],
+            'frames' => ['exclude_unless:type,start', 'sometimes', 'array', 'list', 'max:5'],
+            'frames.*.observed_at' => ['required', 'date'],
+            'frames.*.deer_confidence' => ['required', 'numeric', 'between:0,1'],
+            'frames.*.classifications' => ['present', 'array', 'list', 'max:10'],
+            'frames.*.classifications.*.label' => ['required', 'string', 'max:255'],
+            'frames.*.classifications.*.score' => ['required', 'numeric', 'between:0,1'],
         ]);
 
         if ($data['type'] === 'person') {
@@ -69,6 +75,14 @@ class DeerEventController extends Controller
                     'alert_status' => $shouldAlert ? 'pending' : 'skipped',
                     'clip_status' => 'waiting',
                 ]);
+                foreach ($data['frames'] ?? [] as $index => $frame) {
+                    $sighting->frames()->create([
+                        'position' => $index + 1,
+                        'observed_at' => CarbonImmutable::parse($frame['observed_at'])->utc(),
+                        'deer_confidence' => $frame['deer_confidence'],
+                        'guesses' => $frame['classifications'],
+                    ]);
+                }
 
                 if ($shouldAlert) {
                     Bus::dispatch((new SendDeerAlert($sighting->id))->onConnection('database')->onQueue('deer-alerts')->beforeCommit());

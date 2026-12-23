@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.Deer.detect import (
     CONFIRMATION_WINDOW, END_GRACE, PERSON_HOLD_SECONDS, PERSON_REPORT_INTERVAL, Sightings, decoder_command,
-    deer_confidence, gpu_decoder,
+    deer_confidence, gpu_decoder, save_sighting_frames,
 )
 
 
@@ -261,6 +261,37 @@ class DeerDetectorTest(unittest.TestCase):
         self.assertEqual(end["event_id"], first["event_id"])
         self.assertNotEqual(second["event_id"], first["event_id"])
         self.assertEqual(second["observed_at"], "1970-01-01T00:01:11+00:00")
+
+    def test_reports_the_frames_that_triggered_a_sighting_and_saves_their_images(self):
+        deer = "id;mammalia;artiodactyla;cervidae;odocoileus;virginianus;white-tailed deer"
+        cases = [([(10, 0.95)], [0.95]), ([(10, 0.8), (11, 0.7), (12, 0.86)], [0.7, 0.86])]
+        for observations, expected in cases:
+            with self.subTest(observations=observations), tempfile.TemporaryDirectory() as directory:
+                sightings = Sightings()
+                for observed, confidence in observations:
+                    prediction = {"detections": [{"raw_classifications": {"classes": [deer], "scores": [confidence]}}]}
+                    confirmed = sightings.observe(observed, confidence, prediction, str(confidence).encode())
+
+                event_id, frames = confirmed
+                save_sighting_frames(directory, event_id, frames, lambda pixels, path: path.write_bytes(pixels))
+
+                start = json.loads(json.dumps(sightings.state["pending"][0]))
+                self.assertEqual(start["event_id"], event_id)
+                self.assertEqual([frame["deer_confidence"] for frame in start["frames"]], expected)
+                self.assertEqual(start["frames"][0]["classifications"], [{"label": deer, "score": expected[0]}])
+                for position, confidence in enumerate(expected, start=1):
+                    image = Path(directory) / event_id / f"{position}.jpg"
+                    self.assertEqual(image.read_bytes(), str(confidence).encode())
+
+    def test_a_full_disk_does_not_stop_detection(self):
+        def write_image(pixels, path):
+            raise OSError("No space left on device")
+
+        sightings = Sightings()
+        with tempfile.TemporaryDirectory() as directory:
+            save_sighting_frames(directory, *sightings.observe(10, 0.95), write_image)
+
+        self.assertEqual([event["type"] for event in sightings.state["pending"]], ["start"])
 
     def test_unclassified_frames_do_not_break_a_pending_confirmation(self):
         sightings = Sightings()

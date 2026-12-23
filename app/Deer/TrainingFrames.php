@@ -12,7 +12,7 @@ use Throwable;
  * line of that day's frames.jsonl. The detector owns these files; this class only reads them.
  *
  * @phpstan-type Guess array{label: string, score: float}
- * @phpstan-type Frame array{file: string, camera: string, observed_at: CarbonImmutable, kind: string, guesses: list<Guess>, deer_score: float, path: string}
+ * @phpstan-type Frame array{file: string, camera: string, observed_at: CarbonImmutable, kind: string, guesses: list<Guess>, deer_score: float, species: string, path: string}
  */
 class TrainingFrames
 {
@@ -222,8 +222,28 @@ class TrainingFrames
             'kind' => $kind,
             'guesses' => $guesses,
             'deer_score' => $this->deerScore($guesses),
+            'species' => $this->species($kind, $guesses),
             'path' => $path,
         ];
+    }
+
+    /**
+     * What SpeciesNet thinks the photo shows. "Possible deer" was kept for a small deer score behind a stronger guess.
+     *
+     * @param  list<Guess>  $guesses
+     */
+    private function species(string $kind, array $guesses): string
+    {
+        if ($kind === 'empty') {
+            return 'Empty';
+        }
+
+        $names = explode(';', $guesses[0]['label'] ?? '');
+        if ($kind === 'deer' && mb_strtolower($names[4] ?? '') !== 'odocoileus') {
+            return 'Possible deer';
+        }
+
+        return ucfirst(end($names) ?: 'Unknown');
     }
 
     /**

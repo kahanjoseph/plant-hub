@@ -1,7 +1,9 @@
-import { Head, Link, router, useForm } from '@inertiajs/react';
+import { Head, Link, useForm } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 import { ArchivePlayer } from '@/components/deer/archive-player';
 import { ArchiveRangePicker } from '@/components/deer/archive-range-picker';
+import { SightingAccordion } from '@/components/deer/sighting-accordion';
+import type { Sighting } from '@/components/deer/sighting-accordion';
 import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,35 +15,15 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
-import { localInput, recordingTime as dateFormat } from '@/lib/archive-review';
+import { localInput } from '@/lib/archive-review';
 import type { RecordedInterval, ReviewRange } from '@/lib/archive-review';
-import {
-    cameraTest,
-    clip,
-    deleteClip,
-    live,
-    review,
-    store,
-} from '@/routes/deer';
+import { cameraTest, live, store } from '@/routes/deer';
 
-type Playback = (
-    | {
-          kind: 'range';
-          range: ReviewRange;
-          startAt?: number;
-          autoplay?: boolean;
-      }
-    | { kind: 'clip'; url: string }
-) & { id: number };
-type Sighting = {
+type Playback = {
+    range: ReviewRange;
+    startAt?: number;
+    autoplay?: boolean;
     id: number;
-    started_at: string;
-    ended_at: string | null;
-    confidence: number | null;
-    trigger_rule: 'two_at_75' | 'one_at_85_one_at_65' | 'one_at_90' | null;
-    review_status: string;
-    alert_status: string;
-    clip_status: string;
 };
 type Props = {
     camera: { id: number; name: string } | null;
@@ -88,14 +70,29 @@ export default function DeerIndex({
         playbackPosition.current = null;
         playbackRunning.current = true;
         setPlaying((previous) => ({
-            kind: 'range',
             range,
             id: (previous?.id ?? 0) + 1,
         }));
     }
 
+    function isInArchive(sighting: Sighting) {
+        const start = Date.parse(sighting.started_at);
+
+        return !!available && start >= available.start && start < available.end;
+    }
+
+    function openArchive(sighting: Sighting) {
+        if (available) {
+            playRange({
+                start: Date.parse(sighting.started_at),
+                end: available.end,
+            });
+            playbackPanel.current?.scrollIntoView({ block: 'start' });
+        }
+    }
+
     function changeSpeed(speed: number) {
-        if (playing?.kind === 'range' && speed > 16 !== playbackSpeed > 16) {
+        if (playing && speed > 16 !== playbackSpeed > 16) {
             const { start, end } = playing.range;
             const startAt = Math.min(
                 playbackPosition.current ?? start,
@@ -169,22 +166,51 @@ export default function DeerIndex({
                 </section>
             )}
 
+            <section className="flex flex-col gap-4">
+                <h2 className="text-lg font-semibold">Sightings</h2>
+                {sightings?.data.length ? (
+                    <SightingAccordion
+                        sightings={sightings.data}
+                        canOpenArchive={isInArchive}
+                        onOpenArchive={openArchive}
+                    />
+                ) : (
+                    <p className="text-sm text-muted-foreground">
+                        No sightings yet.
+                    </p>
+                )}
+                {(sightings?.prev_page_url || sightings?.next_page_url) && (
+                    <nav aria-label="Sighting pages" className="flex gap-2">
+                        {sightings.prev_page_url && (
+                            <Button asChild variant="outline">
+                                <Link href={sightings.prev_page_url}>
+                                    Newer
+                                </Link>
+                            </Button>
+                        )}
+                        {sightings.next_page_url && (
+                            <Button asChild variant="outline">
+                                <Link href={sightings.next_page_url}>
+                                    Older
+                                </Link>
+                            </Button>
+                        )}
+                    </nav>
+                )}
+            </section>
+
             {camera && (
                 <section
                     ref={playbackPanel}
                     className="flex scroll-mt-4 flex-col gap-4 rounded-lg border p-4"
                 >
-                    <h2 className="text-lg font-semibold">Playback</h2>
+                    <h2 className="text-lg font-semibold">Camera archive</h2>
                     {available ? (
                         <>
                             <ArchiveRangePicker
                                 key={playing?.id}
                                 available={available}
-                                selected={
-                                    playing?.kind === 'range'
-                                        ? playing.range
-                                        : undefined
-                                }
+                                selected={playing?.range}
                                 onPlay={playRange}
                             />
                             <div className="flex items-center gap-3">
@@ -232,7 +258,7 @@ export default function DeerIndex({
                                 : 'No footage is available yet.'}
                         </p>
                     )}
-                    {playing?.kind === 'range' && recordings && (
+                    {playing && recordings && (
                         <ArchivePlayer
                             key={`${playing.id}:${playbackSpeed > 16}`}
                             camera={camera.id}
@@ -243,17 +269,6 @@ export default function DeerIndex({
                             running={playbackRunning}
                             startAt={playing.startAt}
                             autoplay={playing.autoplay}
-                        />
-                    )}
-                    {playing?.kind === 'clip' && (
-                        <video
-                            key={playing.id}
-                            src={playing.url}
-                            controls
-                            playsInline
-                            preload="metadata"
-                            className="aspect-video w-full rounded-md bg-black"
-                            aria-label="Saved deer clip"
                         />
                     )}
                 </section>
@@ -302,7 +317,7 @@ export default function DeerIndex({
                                     }
                                 />
                                 <InputError message={form.errors[field]} />
-                                {playing?.kind === 'range' && (
+                                {playing && (
                                     <Button
                                         type="button"
                                         variant="link"
@@ -324,155 +339,6 @@ export default function DeerIndex({
                     </form>
                 </section>
             )}
-
-            <section className="flex flex-col gap-4">
-                <h2 className="text-lg font-semibold">Sightings</h2>
-                {!sightings?.data.length && (
-                    <p className="text-sm text-muted-foreground">
-                        No sightings yet.
-                    </p>
-                )}
-                <ul className="flex flex-col gap-3">
-                    {sightings?.data.map((sighting) => (
-                        <li
-                            key={sighting.id}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4"
-                        >
-                            <div className="flex flex-col gap-1">
-                                <p className="font-medium">
-                                    {dateFormat.format(
-                                        new Date(sighting.started_at),
-                                    )}
-                                </p>
-                                <p className="text-sm text-muted-foreground">
-                                    {sighting.ended_at
-                                        ? 'Ended ' +
-                                          dateFormat.format(
-                                              new Date(sighting.ended_at),
-                                          )
-                                        : 'In view'}
-                                </p>
-                                <p className="text-sm text-muted-foreground">
-                                    {sighting.review_status} · Alert{' '}
-                                    {sighting.alert_status} · Clip{' '}
-                                    {sighting.clip_status === 'no-space'
-                                        ? 'storage full'
-                                        : sighting.clip_status}
-                                    {sighting.confidence !== null &&
-                                        ' · ' +
-                                            Math.round(
-                                                sighting.confidence * 100,
-                                            ) +
-                                            '% confidence'}
-                                    {sighting.trigger_rule === 'two_at_75' &&
-                                        ' · Triggered by two frames at 75%+'}
-                                    {sighting.trigger_rule ===
-                                        'one_at_85_one_at_65' &&
-                                        ' · Triggered by an 85%+ frame and a 65%+ frame'}
-                                    {sighting.trigger_rule === 'one_at_90' &&
-                                        ' · Triggered by one 90%+ frame'}
-                                </p>
-                            </div>
-                            <div className="flex flex-wrap gap-2">
-                                {sighting.clip_status === 'ready' && (
-                                    <>
-                                        <Button
-                                            variant="outline"
-                                            onClick={() => {
-                                                playbackPosition.current = null;
-                                                setPlaying((previous) => ({
-                                                    kind: 'clip',
-                                                    url: clip.url(sighting.id),
-                                                    id: (previous?.id ?? 0) + 1,
-                                                }));
-                                                playbackPanel.current?.scrollIntoView(
-                                                    { block: 'start' },
-                                                );
-                                            }}
-                                        >
-                                            Play clip
-                                        </Button>
-                                        <Button
-                                            variant="ghost"
-                                            onClick={() => {
-                                                if (
-                                                    window.confirm(
-                                                        'Delete this saved clip?',
-                                                    )
-                                                ) {
-                                                    router.delete(
-                                                        deleteClip.url(
-                                                            sighting.id,
-                                                        ),
-                                                        {
-                                                            preserveScroll: true,
-                                                        },
-                                                    );
-                                                }
-                                            }}
-                                        >
-                                            Delete clip
-                                        </Button>
-                                    </>
-                                )}
-                                {available &&
-                                    Date.parse(sighting.started_at) >=
-                                        available.start &&
-                                    Date.parse(sighting.started_at) <
-                                        available.end && (
-                                        <Button
-                                            variant="outline"
-                                            onClick={() => {
-                                                playRange({
-                                                    start: Date.parse(
-                                                        sighting.started_at,
-                                                    ),
-                                                    end: available.end,
-                                                });
-                                                playbackPanel.current?.scrollIntoView(
-                                                    { block: 'start' },
-                                                );
-                                            }}
-                                        >
-                                            Open archive
-                                        </Button>
-                                    )}
-                                {sighting.review_status !== 'manual' && (
-                                    <Button
-                                        variant="ghost"
-                                        onClick={() =>
-                                            router.patch(
-                                                review.url(sighting.id),
-                                                {
-                                                    review_status:
-                                                        sighting.review_status ===
-                                                        'false-positive'
-                                                            ? 'confirmed'
-                                                            : 'false-positive',
-                                                },
-                                                { preserveScroll: true },
-                                            )
-                                        }
-                                    >
-                                        {sighting.review_status ===
-                                        'false-positive'
-                                            ? 'Confirm deer'
-                                            : 'Mark false positive'}
-                                    </Button>
-                                )}
-                            </div>
-                        </li>
-                    ))}
-                </ul>
-                <nav aria-label="Sighting pages" className="flex gap-3">
-                    {sightings?.prev_page_url && (
-                        <Link href={sightings.prev_page_url}>Newer</Link>
-                    )}
-                    {sightings?.next_page_url && (
-                        <Link href={sightings.next_page_url}>Older</Link>
-                    )}
-                </nav>
-            </section>
         </div>
     );
 }

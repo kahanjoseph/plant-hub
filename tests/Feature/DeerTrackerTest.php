@@ -202,6 +202,50 @@ it('opens one sighting, enqueues one alert and closes the same sighting on repea
     $this->assertDatabaseCount('deer_sightings', 1);
 });
 
+it('links a sighting to the frames that triggered it and shows their images only to verified accounts', function (): void {
+    Bus::fake();
+    Http::fake(['http://127.0.0.1:19996/list*' => Http::response([])]);
+    $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'deer-'.Str::uuid();
+    config(['deer.sighting_frames_path' => $directory]);
+    $camera = DeerCamera::factory()->create();
+    $event = [
+        'camera' => $camera->stream_key,
+        'event_id' => (string) Str::uuid(),
+        'type' => 'start',
+        'observed_at' => '2026-12-23T03:11:34.410+00:00',
+        'confidence' => 0.86,
+        'trigger_rule' => 'one_at_85_one_at_65',
+        'frames' => [
+            ['observed_at' => '2026-12-23T03:11:34.410+00:00', 'deer_confidence' => 0.7, 'classifications' => [['label' => 'a;;;;;;blank', 'score' => 0.2]]],
+            ['observed_at' => '2026-12-23T03:11:35.910+00:00', 'deer_confidence' => 0.86, 'classifications' => []],
+        ],
+    ];
+
+    try {
+        $this->withToken('test-token')->postJson(route('deer.events'), $event)->assertNoContent();
+        $this->withToken('test-token')->postJson(route('deer.events'), $event)->assertNoContent();
+        $this->assertDatabaseCount('deer_sighting_frames', 2);
+        $sighting = DeerSighting::sole();
+        File::ensureDirectoryExists($directory.'/'.$event['event_id']);
+        File::put($directory.'/'.$event['event_id'].'/1.jpg', 'JPEG');
+
+        $image = route('deer.frame', ['sighting' => $sighting, 'frame' => 1]);
+        $this->flushHeaders()->get($image)->assertRedirect(route('login'));
+        $this->actingAs(User::factory()->unverified()->create())->get($image)->assertRedirect(route('verification.notice'));
+
+        $this->actingAs(User::factory()->create())->get($image)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        $this->get(route('deer.frame', ['sighting' => $sighting, 'frame' => 2]))->assertNotFound();
+        $this->get(route('deer.frame', ['sighting' => DeerSighting::factory()->create(), 'frame' => 1]))->assertNotFound();
+        $this->withoutVite()->get(route('deer.index'))->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('sightings.data.0.frames.0.deer_confidence', 0.7)
+            ->where('sightings.data.0.frames.0.guesses.0.label', 'a;;;;;;blank')
+            ->where('sightings.data.0.frames.0.has_image', true)
+            ->where('sightings.data.0.frames.1.has_image', false));
+    } finally {
+        File::deleteDirectory($directory);
+    }
+});
+
 it('records delayed detections without sending a stale alert', function (): void {
     Bus::fake();
     config(['deer.telegram.enabled' => true]);

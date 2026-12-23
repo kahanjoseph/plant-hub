@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -66,6 +66,7 @@ class CandidateFrame:
     observed: float
     confidence: float
     guesses: list[tuple[str, float]]
+    pixels: bytes | None = field(default=None, repr=False)
 
     def is_person(self):
         if not self.guesses:
@@ -111,7 +112,7 @@ class Sightings:
                 temporary.write_text(json.dumps(self.state))
                 temporary.replace(self.path)
 
-    def event(self, kind, observed, confidence=None, trigger_rule=None):
+    def event(self, kind, observed, confidence=None, trigger_rule=None, frames=()):
         payload = {
             "event_id": self.state["active"]["id"],
             "type": kind,
@@ -121,6 +122,8 @@ class Sightings:
             payload["confidence"] = confidence
         if trigger_rule is not None:
             payload["trigger_rule"] = trigger_rule
+        if frames:
+            payload["frames"] = [frame.log_data() for frame in frames]
         self.state["pending"].append(payload)
         self.changed.set()
 
@@ -156,13 +159,14 @@ class Sightings:
             if active and now - active["seen"] >= END_GRACE:
                 self.finish()
 
-    def observe(self, observed, confidence, prediction=None):
+    def observe(self, observed, confidence, prediction=None, pixels=None):
+        """Feed one classified frame. Returns (event_id, frames) when it confirms a new sighting, otherwise None."""
         if confidence is None:
             return
 
         with self.lock:
             guesses = species_guesses(prediction)[:3] if prediction is not None else []
-            current = CandidateFrame(observed, confidence, guesses)
+            current = CandidateFrame(observed, confidence, guesses, pixels)
             if current.is_person():
                 previous_person = self.person_candidate
                 if previous_person is not None and 0 <= observed - previous_person.observed <= CONFIRMATION_WINDOW:
@@ -204,9 +208,10 @@ class Sightings:
             self.candidate = None
             event_id = str(uuid4())
             self.state["active"] = {"id": event_id, "seen": observed}
-            self.event("start", frames[0].observed, max(frame.confidence for frame in frames), trigger_rule)
+            self.event("start", frames[0].observed, max(frame.confidence for frame in frames), trigger_rule, frames)
             self.save()
             self.log_confirmation(frames, trigger_rule, "deer_sighting_triggered", event_id)
+            return event_id, frames
 
     def log_confirmation(self, frames, trigger_rule, event, event_id=None, *, person_frames=None):
         record = {
@@ -344,9 +349,11 @@ def classify(model, pixels, image_file):
     return prediction
 
 
-def observe_frame(sightings, model, observed, pixels, image_file):
+def observe_frame(sightings, model, observed, pixels, image_file, frames_root=None):
     prediction = classify(model, pixels, image_file)
-    sightings.observe(observed, deer_confidence(prediction), prediction)
+    confirmed = sightings.observe(observed, deer_confidence(prediction), prediction, pixels)
+    if confirmed and frames_root:
+        save_sighting_frames(frames_root, *confirmed)
     return prediction
 
 
@@ -367,13 +374,35 @@ def save_jpeg(pixels, path):
     temporary.replace(path)
 
 
+def save_sighting_frames(root, event_id, frames, write_image=save_jpeg):
+    """Save the frames that triggered a sighting as <root>/<event_id>/<position>.jpg, in the order the event lists them.
+
+    Must never stop detection, so storage errors are logged and skipped.
+    """
+    folder = Path(root) / event_id
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for position, frame in enumerate(frames, start=1):
+            write_image(frame.pixels, folder / f"{position}.jpg")
+    except OSError as error:
+        print(f"Sighting frames not saved: {type(error).__name__}: {error}", flush=True)
+
+
+def training_frames_root(state_file):
+    return Path(os.environ.get("DEER_TRAINING_FRAMES_PATH", state_file.parent / "training-frames"))
+
+
+def sighting_frames_root(state_file):
+    """Beside the training photos by default, which is where config/deer.php looks too."""
+    return Path(os.environ.get("DEER_SIGHTING_FRAMES_PATH", training_frames_root(state_file).with_name("sighting-frames")))
+
+
 def training_frames(state_file, camera):
     """Keep animal and empty-scene photos next to the detector state unless DEER_TRAINING_FRAMES=off."""
     if os.environ.get("DEER_TRAINING_FRAMES", "on").casefold() == "off":
         return None
-    root = Path(os.environ.get("DEER_TRAINING_FRAMES_PATH", state_file.parent / "training-frames"))
     budget = float(os.environ.get("DEER_TRAINING_FRAMES_BUDGET_GB", "5")) * 1024 ** 3
-    return TrainingFrames(root, camera, budget, save_jpeg)
+    return TrainingFrames(training_frames_root(state_file), camera, budget, save_jpeg)
 
 
 def keep_training_frame(keeper, observed, pixels, prediction):
@@ -403,13 +432,14 @@ def main():
         print(f"Decoding {source} on the {'GPU (VA-API)' if gpu_device else 'CPU'}.", flush=True)
         sightings = Sightings(state_file, camera=camera)
         keeper = training_frames(state_file, camera)
+        frames_root = sighting_frames_root(state_file)
         threading.Thread(
             target=sightings.deliver_forever, args=(endpoint, token, camera), daemon=True,
         ).start()
         while True:
             try:
                 for _, observed, pixels in frames(source, False, args.ffmpeg, gpu_device):
-                    prediction = observe_frame(sightings, model, observed, pixels, image_file)
+                    prediction = observe_frame(sightings, model, observed, pixels, image_file, frames_root)
                     if keeper:
                         keep_training_frame(keeper, observed, pixels, prediction)
             except (StreamError, OSError) as error:

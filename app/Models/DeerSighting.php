@@ -8,6 +8,7 @@ use Database\Factories\DeerSightingFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 
@@ -39,6 +40,16 @@ class DeerSighting extends Model
     public function camera(): BelongsTo
     {
         return $this->belongsTo(DeerCamera::class, 'deer_camera_id');
+    }
+
+    /**
+     * The frames that triggered this sighting, oldest first. Empty for manual sightings.
+     *
+     * @return HasMany<DeerSightingFrame, $this>
+     */
+    public function frames(): HasMany
+    {
+        return $this->hasMany(DeerSightingFrame::class)->orderBy('position');
     }
 
     public function clipPath(): string

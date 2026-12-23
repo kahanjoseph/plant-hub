@@ -1,5 +1,5 @@
 import { Link, usePage } from '@inertiajs/react';
-import { BookOpen, Camera, FolderGit2, LayoutGrid } from 'lucide-react';
+import { BookOpen, Camera, FolderGit2, Images, LayoutGrid } from 'lucide-react';
 import AppLogo from '@/components/app-logo';
 import { NavFooter } from '@/components/nav-footer';
 import { NavMain } from '@/components/nav-main';
@@ -14,7 +14,7 @@ import {
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
 import { dashboard } from '@/routes';
-import { index as deerIndex } from '@/routes/deer';
+import { index as deerIndex, trainingPhotos } from '@/routes/deer';
 import type { NavItem } from '@/types';
 
 const mainNavItems: NavItem[] = [
@@ -41,7 +41,15 @@ const footerNavItems: NavItem[] = [
 export function AppSidebar() {
     const { auth } = usePage().props;
     const navigation = auth.user?.email_verified_at
-        ? [...mainNavItems, { title: 'Deer', href: deerIndex(), icon: Camera }]
+        ? [
+              ...mainNavItems,
+              { title: 'Deer', href: deerIndex(), icon: Camera },
+              {
+                  title: 'Training photos',
+                  href: trainingPhotos(),
+                  icon: Images,
+              },
+          ]
         : mainNavItems;
 
     return (

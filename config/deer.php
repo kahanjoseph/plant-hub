@@ -19,6 +19,7 @@ return [
     'clips_path' => env('DEER_CLIPS_PATH', storage_path('app/private/deer-clips')),
     'clip_budget_bytes' => 10 * 1024 ** 3,
     'training_frames_path' => env('DEER_TRAINING_FRAMES_PATH', storage_path('app/private/deer-training-frames')),
+    'sighting_frames_path' => env('DEER_SIGHTING_FRAMES_PATH', dirname((string) env('DEER_TRAINING_FRAMES_PATH', storage_path('app/private/deer-training-frames'))).'/sighting-frames'),
     'reserve_bytes' => 20 * 1024 ** 3,
     'ffmpeg' => env('DEER_FFMPEG', 'ffmpeg'),
     'telegram' => [

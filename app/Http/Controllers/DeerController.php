@@ -6,6 +6,7 @@ use App\Deer\Archive;
 use App\Deer\CameraControls;
 use App\Models\DeerCamera;
 use App\Models\DeerSighting;
+use App\Models\DeerSightingFrame;
 use Carbon\CarbonImmutable;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\ConnectionException;
@@ -26,15 +27,21 @@ class DeerController extends Controller
     public function index(Archive $archive): Response
     {
         $camera = DeerCamera::query()->orderBy('id')->first();
-        $sightings = $camera?->sightings()->latest('started_at')->simplePaginate(20);
+        $sightings = $camera?->sightings()->with('frames')->latest('started_at')->simplePaginate(20);
 
         return Inertia::render('deer/Index', [
             'camera' => $camera?->only('id', 'name'),
             'canTestCamera' => CameraControls::configured() && Gate::allows('control-deer-camera'),
             'archive' => $camera === null ? [] : $archive->ranges($camera, now()->toImmutable()->subHours(48)),
-            'sightings' => $sightings?->through(fn (DeerSighting $sighting): array => $sighting->only([
-                'id', 'started_at', 'ended_at', 'confidence', 'trigger_rule', 'review_status', 'alert_status', 'clip_status',
-            ])),
+            'sightings' => $sightings?->through(fn (DeerSighting $sighting): array => [
+                ...$sighting->only([
+                    'id', 'started_at', 'ended_at', 'confidence', 'trigger_rule', 'review_status', 'alert_status', 'clip_status',
+                ]),
+                'frames' => $sighting->frames->map(fn (DeerSightingFrame $frame): array => [
+                    ...$frame->only('position', 'observed_at', 'deer_confidence', 'guesses'),
+                    'has_image' => is_file($frame->setRelation('sighting', $sighting)->imagePath()),
+                ]),
+            ]),
             'clipUsedBytes' => (int) DeerSighting::query()->sum('clip_bytes'),
             'clipBudgetBytes' => config()->integer('deer.clip_budget_bytes'),
         ]);
@@ -159,6 +166,13 @@ class DeerController extends Controller
         $sighting->update($data);
 
         return back();
+    }
+
+    public function frame(DeerSighting $sighting, DeerSightingFrame $frame): BinaryFileResponse
+    {
+        abort_unless(is_file($frame->imagePath()), 404);
+
+        return response()->file($frame->imagePath(), ['Content-Type' => 'image/jpeg', 'Cache-Control' => 'private, max-age=86400']);
     }
 
     public function clip(DeerSighting $sighting): BinaryFileResponse
