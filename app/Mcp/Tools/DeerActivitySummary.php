@@ -31,7 +31,7 @@ class DeerActivitySummary extends Tool
             return Response::error('The period must run forwards and cover at most 366 days.');
         }
 
-        $sightings = DeerSighting::query()->whereBetween('started_at', [$from, $to])->orderBy('started_at')->get();
+        $sightings = DeerSighting::query()->where('kind', 'deer')->whereBetween('started_at', [$from, $to])->orderBy('started_at')->get();
         $perDay = [];
         $perHour = array_fill(0, 24, 0);
         foreach ($sightings as $sighting) {

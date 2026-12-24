@@ -1,9 +1,15 @@
-import { Head, Link, useForm } from '@inertiajs/react';
+import { Head, Link, router, useForm } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 import { ArchivePlayer } from '@/components/deer/archive-player';
 import { ArchiveRangePicker } from '@/components/deer/archive-range-picker';
-import { SightingAccordion } from '@/components/deer/sighting-accordion';
-import type { Sighting } from '@/components/deer/sighting-accordion';
+import {
+    kindNames,
+    SightingAccordion,
+} from '@/components/deer/sighting-accordion';
+import type {
+    Sighting,
+    SightingKind,
+} from '@/components/deer/sighting-accordion';
 import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,7 +23,7 @@ import {
 } from '@/components/ui/select';
 import { localInput } from '@/lib/archive-review';
 import type { RecordedInterval, ReviewRange } from '@/lib/archive-review';
-import { cameraTest, live, store } from '@/routes/deer';
+import { cameraTest, index, live, store } from '@/routes/deer';
 
 type Playback = {
     range: ReviewRange;
@@ -29,6 +35,7 @@ type Props = {
     camera: { id: number; name: string } | null;
     canTestCamera: boolean;
     archive: RecordedInterval[] | null;
+    kind: SightingKind | null;
     sightings: {
         data: Sighting[];
         next_page_url: string | null;
@@ -38,10 +45,13 @@ type Props = {
     clipBudgetBytes: number;
 };
 
+const ALL_KINDS = 'all';
+
 export default function DeerIndex({
     camera,
     canTestCamera,
     archive: recordings,
+    kind,
     sightings,
     clipUsedBytes,
     clipBudgetBytes,
@@ -108,6 +118,15 @@ export default function DeerIndex({
         setPlaybackSpeed(speed);
     }
 
+    function filterByKind(value: string) {
+        router.get(index.url(), value === ALL_KINDS ? {} : { kind: value }, {
+            only: ['kind', 'sightings'],
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+        });
+    }
+
     function markPlayback(field: 'started_at' | 'ended_at') {
         if (playbackPosition.current !== null) {
             form.setData(field, localInput(new Date(playbackPosition.current)));
@@ -167,7 +186,27 @@ export default function DeerIndex({
             )}
 
             <section className="flex flex-col gap-4">
-                <h2 className="text-lg font-semibold">Sightings</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h2 className="text-lg font-semibold">Sightings</h2>
+                    <Select
+                        value={kind ?? ALL_KINDS}
+                        onValueChange={filterByKind}
+                    >
+                        <SelectTrigger className="w-44" aria-label="Show">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value={ALL_KINDS}>
+                                All sightings
+                            </SelectItem>
+                            {Object.entries(kindNames).map(([value, name]) => (
+                                <SelectItem key={value} value={value}>
+                                    {name}
+                                </SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
+                </div>
                 {sightings?.data.length ? (
                     <SightingAccordion
                         sightings={sightings.data}
@@ -176,7 +215,9 @@ export default function DeerIndex({
                     />
                 ) : (
                     <p className="text-sm text-muted-foreground">
-                        No sightings yet.
+                        {kind
+                            ? 'No sightings of this kind yet.'
+                            : 'No sightings yet.'}
                     </p>
                 )}
                 {(sightings?.prev_page_url || sightings?.next_page_url) && (

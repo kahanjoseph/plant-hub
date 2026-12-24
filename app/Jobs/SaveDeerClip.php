@@ -84,6 +84,9 @@ class SaveDeerClip implements ShouldQueue
         $final = $sighting->clipPath();
         $partial = $final.'.part';
         File::ensureDirectoryExists(dirname($final), 0750);
+        if ($sighting->kind !== 'deer') {
+            $this->makeRoomForActivityClip();
+        }
         $free = disk_free_space(dirname($final));
         $remaining = min(
             config()->integer('deer.clip_budget_bytes') - (int) DeerSighting::query()->sum('clip_bytes'),
@@ -118,6 +121,22 @@ class SaveDeerClip implements ShouldQueue
             $sighting->update(['clip_status' => 'ready', 'clip_bytes' => $size]);
         } finally {
             File::delete($partial);
+        }
+    }
+
+    /**
+     * People and other animals share a small part of the clip storage, oldest clips first out, so deer always have room.
+     */
+    private function makeRoomForActivityClip(): void
+    {
+        $clips = DeerSighting::query()->where('kind', '!=', 'deer')->where('clip_status', 'ready')->oldest('started_at')->get();
+        $used = (int) $clips->sum('clip_bytes');
+        foreach ($clips as $clip) {
+            if ($used < config()->integer('deer.activity_clip_budget_bytes')) {
+                return;
+            }
+            $used -= (int) $clip->clip_bytes;
+            $clip->deleteClip();
         }
     }
 

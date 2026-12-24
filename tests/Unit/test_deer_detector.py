@@ -11,6 +11,12 @@ from app.Deer.detect import (
 )
 
 
+HUMAN = "id;mammalia;primates;hominidae;homo;sapiens;human"
+DEER = "id;mammalia;artiodactyla;cervidae;odocoileus;virginianus;white-tailed deer"
+RABBIT = "id;mammalia;lagomorpha;leporidae;sylvilagus;floridanus;eastern cottontail"
+BLANK = "id;;;;;;blank"
+
+
 class IngestServer:
     """A local ingest endpoint that answers each request with the next scripted status (None drops the connection)."""
 
@@ -116,7 +122,7 @@ class DeerDetectorTest(unittest.TestCase):
             sightings.observe(4, 0.797)
 
         self.assertIsNone(sightings.state["active"])
-        self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person"])
+        self.assertEqual(self.kinds(sightings), ["person"])
         message, = logs.records
         record = json.loads(message.getMessage())
         self.assertEqual(record["event"], "deer_sighting_blocked_person")
@@ -147,7 +153,7 @@ class DeerDetectorTest(unittest.TestCase):
                 sightings.observe(later, 0.8)
                 sightings.observe(later + 0.5, 0.8)
 
-                self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person", "start"])
+                self.assertEqual(self.kinds(sightings), ["person", "deer"])
 
     def test_reports_a_confirmed_person_once_per_interval(self):
         sightings = Sightings()
@@ -160,11 +166,14 @@ class DeerDetectorTest(unittest.TestCase):
         sightings.observe(5.5 + PERSON_REPORT_INTERVAL, 0, self.human_prediction(0.9))
         sightings.observe(6 + PERSON_REPORT_INTERVAL, 0, self.human_prediction(0.9))
 
-        reports = sightings.state["pending"]
+        reports = [event for event in sightings.state["pending"] if event["type"] == "person"]
         self.assertEqual([event["type"] for event in reports], ["person", "person"])
         self.assertEqual(reports[0]["observed_at"], "1970-01-01T00:00:05.500000+00:00")
         self.assertEqual(reports[1]["observed_at"], "1970-01-01T00:00:36+00:00")
         self.assertNotEqual(reports[0]["event_id"], reports[1]["event_id"])
+
+    def kinds(self, sightings):
+        return [event["kind"] for event in sightings.state["pending"] if event["type"] == "start"]
 
     def human_prediction(self, confidence):
         return {"detections": [{"raw_classifications": {"classes": ["human"], "scores": [confidence]}}]}
@@ -220,7 +229,7 @@ class DeerDetectorTest(unittest.TestCase):
             sightings.observe(2, 0.97)
 
         self.assertIsNone(sightings.state["active"])
-        self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person"])
+        self.assertEqual(self.kinds(sightings), ["person"])
 
     def test_discards_partial_confirmation_on_disconnect(self):
         sightings = Sightings()
@@ -343,6 +352,65 @@ class DeerDetectorTest(unittest.TestCase):
                     self.assertFalse(sightings.deliver(server.url, "token", "camera-01"))
 
                 self.assertEqual([event["type"] for event in sightings.state["pending"]], ["start", "end"])
+
+    def visits(self, frames):
+        """Feed (second, label, score) frames and return the queued start and end events."""
+        sightings = Sightings()
+        for observed, label, score in frames:
+            prediction = {"detections": [{"raw_classifications": {"classes": [label], "scores": [score]}}]}
+            sightings.observe(observed, deer_confidence(prediction), prediction)
+        return [event for event in sightings.state["pending"] if event["type"] != "person"]
+
+    def test_records_a_visit_by_a_person_or_another_animal_from_two_frames(self):
+        for label, kind in ((HUMAN, "person"), (RABBIT, "animal")):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.visits([(10, label, 0.9), (20, label, 0.9), (30, label, 0.6)]), [])
+
+                start, end = self.visits([(10, label, 0.7), (12, label, 0.9), (40, label, 0.9), (41, BLANK, 0.9), (100, BLANK, 0.9)])
+
+                self.assertEqual((start["type"], start["kind"], start["confidence"]), ("start", kind, 0.9))
+                self.assertEqual(start["observed_at"], "1970-01-01T00:00:10+00:00")
+                self.assertEqual(len(start["frames"]), 2)
+                self.assertEqual((end["type"], end["event_id"]), ("end", start["event_id"]))
+                self.assertEqual(end["observed_at"], "1970-01-01T00:00:40+00:00")
+
+    def test_an_animal_that_turns_out_to_be_a_deer_or_person_stays_one_event(self):
+        for label, kind in ((DEER, "deer"), (HUMAN, "person")):
+            with self.subTest(kind=kind):
+                animal, changed, end = self.visits([
+                    (10, RABBIT, 0.9), (11, RABBIT, 0.9), (30, label, 0.8), (31, label, 0.8), (32, RABBIT, 0.9),
+                    (33, RABBIT, 0.9), (31 + END_GRACE, BLANK, 0.9),
+                ])
+
+                self.assertEqual([animal["type"], changed["type"], end["type"]], ["start", "start", "end"])
+                self.assertEqual((animal["kind"], changed["kind"]), ("animal", kind))
+                self.assertEqual({animal["event_id"]}, {changed["event_id"], end["event_id"]})
+                self.assertEqual(changed["observed_at"], "1970-01-01T00:00:30+00:00")
+
+    def test_a_deer_after_a_finished_animal_visit_is_a_new_event(self):
+        animal, end, deer = self.visits([(10, RABBIT, 0.9), (11, RABBIT, 0.9), (11 + END_GRACE, DEER, 0.95)])
+
+        self.assertEqual((end["type"], end["event_id"]), ("end", animal["event_id"]))
+        self.assertEqual(deer["kind"], "deer")
+        self.assertNotEqual(deer["event_id"], animal["event_id"])
+
+    def test_a_person_during_a_deer_visit_gets_their_own_event(self):
+        deer, person = self.visits([
+            (10, DEER, 0.95), (11, RABBIT, 0.9), (12, RABBIT, 0.9), (13, HUMAN, 0.9), (14, HUMAN, 0.9),
+        ])
+
+        self.assertEqual((deer["kind"], person["kind"]), ("deer", "person"))
+        self.assertNotEqual(deer["event_id"], person["event_id"])
+
+    def test_stream_interruption_ends_a_person_visit_only_after_the_grace_period(self):
+        sightings = Sightings()
+        sightings.observe(10, 0, self.human_prediction(0.9))
+        sightings.observe(11, 0, self.human_prediction(0.9))
+        sightings.interrupt(15)
+        self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person", "start"])
+
+        sightings.interrupt(11 + END_GRACE)
+        self.assertEqual([event["type"] for event in sightings.state["pending"]], ["person", "start", "end"])
 
     def confirmed_and_ended_sighting(self):
         sightings = Sightings()

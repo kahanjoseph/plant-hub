@@ -21,8 +21,12 @@ class DeerSighting extends Model
     /** @use HasFactory<DeerSightingFactory> */
     use HasFactory;
 
+    public const KINDS = ['deer', 'person', 'animal'];
+
+    protected $attributes = ['kind' => 'deer'];
+
     protected $fillable = [
-        'deer_camera_id', 'event_id', 'started_at', 'ended_at', 'confidence', 'trigger_rule',
+        'deer_camera_id', 'kind', 'event_id', 'started_at', 'ended_at', 'confidence', 'trigger_rule',
         'review_status', 'alert_status', 'clip_status', 'clip_bytes',
     ];
 
@@ -50,6 +54,14 @@ class DeerSighting extends Model
     public function frames(): HasMany
     {
         return $this->hasMany(DeerSightingFrame::class)->orderBy('position');
+    }
+
+    /**
+     * When its trigger frames were seen. Later than started_at when an animal visit turned out to be a deer.
+     */
+    public function triggeredAt(): CarbonImmutable
+    {
+        return $this->frames()->first()->observed_at ?? $this->started_at;
     }
 
     public function clipPath(): string

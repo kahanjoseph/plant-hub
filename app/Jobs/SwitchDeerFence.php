@@ -59,7 +59,7 @@ class SwitchDeerFence implements ShouldQueue
 
         $sighting = $this->sightingId === null ? null : DeerSighting::query()->find($this->sightingId);
         if ($sighting === null || $sighting->ended_at !== null || $sighting->review_status === 'false-positive'
-            || ! Deterrent::isFresh($sighting->started_at) || ! Fence::mayRun()) {
+            || ! Deterrent::isFresh($sighting->triggeredAt()) || ! Fence::mayRun()) {
             return;
         }
 

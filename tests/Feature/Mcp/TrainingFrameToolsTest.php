@@ -166,7 +166,7 @@ it('summarizes photos per day and compares detector kinds with labels, including
         $response->assertOk()->assertStructuredContentPaths([
             'photos' => 3,
             'unlabeled' => 2,
-            'days' => [['camera' => 'camera-01', 'date' => '2026-12-07', 'deer' => 2, 'animal' => 0, 'empty' => 1, 'unlabeled' => 2]],
+            'days' => [['camera' => 'camera-01', 'date' => '2026-12-07', 'deer' => 2, 'person' => 0, 'animal' => 0, 'empty' => 1, 'unlabeled' => 2]],
             'detector_kind_vs_label' => ['deer' => ['deer' => 1, 'other-animal' => 1]],
         ]);
     } finally {

@@ -22,7 +22,7 @@ class PhotoKindTest(unittest.TestCase):
             ([("id;;;;;;animal", 0.6)], "animal"),
             ([(BLANK, 0.97), (DEER, 0.01)], "empty"),
             ([(BLANK, 0.6), (HUMAN, 0.3)], None),
-            ([(HUMAN, 0.9)], None),
+            ([(HUMAN, 0.9)], "person"),
             ([(VEHICLE, 0.9)], None),
             ([], None),
         ]
@@ -58,9 +58,8 @@ class TrainingFramesTest(unittest.TestCase):
         self.feed([999 + VISIT_GAP], DEER)
         self.assertEqual(len(self.kinds()), VISIT_LIMIT + 1)
 
-    def test_keeps_four_empty_scenes_a_day_and_ignores_people_and_vehicles(self):
+    def test_keeps_four_empty_scenes_a_day_and_ignores_vehicles(self):
         self.feed(range(0, 24 * 3600, 60), BLANK)
-        self.feed(range(0, 3600, 60), HUMAN)
         self.feed(range(0, 3600, 60), VEHICLE)
 
         self.assertEqual(self.kinds(), ["empty"] * 4)

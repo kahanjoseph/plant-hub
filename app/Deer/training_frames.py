@@ -1,4 +1,4 @@
-"""Keep a small set of photos for training a yard deer model: possible deer, other animals and a few empty scenes.
+"""Keep a small set of photos for training a yard deer model: possible deer, people, other animals and a few empty scenes.
 
 What to keep comes from the SpeciesNet guesses the detector already makes for every frame. Photos go to
 <root>/<camera>/<YYYY-MM-DD>/ with a frames.jsonl line each, and the oldest days are pruned to a disk budget.
@@ -15,22 +15,33 @@ SAVE_INTERVAL = 10  # Seconds between photos of one visit.
 VISIT_GAP = 60  # Seconds without a kind of animal that end its visit.
 VISIT_LIMIT = 20
 EMPTY_INTERVAL = 6 * 3600
-DAILY_LIMITS = {"deer": 100, "animal": 96, "empty": 4}
+DAILY_LIMITS = {"deer": 100, "person": 100, "animal": 96, "empty": 4}
+
+
+def is_human(label):
+    return label.casefold().rsplit(";", 1)[-1] == "human"
+
+
+def is_animal(label):
+    """Whether a SpeciesNet label names an animal, deer included, rather than a person, a vehicle or an empty scene."""
+    names = label.casefold().split(";")
+    return names[-1] == "animal" or (len(names) >= 5 and names[1] != "" and names[4] != "homo")
 
 
 def photo_kind(guesses):
-    """Sort a frame's (label, score) guesses, best first, into "deer", "animal", "empty" or None (people, vehicles)."""
+    """Sort a frame's (label, score) guesses, best first, into "deer", "person", "animal", "empty" or None (vehicles)."""
     if not guesses:
         return None
     taxonomies = [(label.casefold().split(";"), score) for label, score in guesses]
     if any(len(names) >= 5 and names[4] == "odocoileus" and score >= DEER_CONFIDENCE for names, score in taxonomies):
         return "deer"
 
-    names, score = taxonomies[0]
-    if names[-1] == "blank":
+    label, score = guesses[0]
+    if taxonomies[0][0][-1] == "blank":
         return "empty" if score >= EMPTY_CONFIDENCE else None
-    is_animal = names[-1] == "animal" or (len(names) >= 5 and names[1] != "" and names[4] != "homo")
-    return "animal" if is_animal else None
+    if is_human(label):
+        return "person"
+    return "animal" if is_animal(label) else None
 
 
 class TrainingFrames:

@@ -16,9 +16,9 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 try:
-    from app.Deer.training_frames import TrainingFrames
+    from app.Deer.training_frames import TrainingFrames, is_animal, is_human
 except ImportError:  # Run as a script by systemd, with app/Deer on sys.path.
-    from training_frames import TrainingFrames
+    from training_frames import TrainingFrames, is_animal, is_human
 
 WIDTH, HEIGHT, FPS = 960, 540, 2
 END_GRACE = 60
@@ -28,6 +28,7 @@ STRONG_CONFIDENCE = 0.85
 SINGLE_FRAME_CONFIDENCE = 0.90
 SUPPORTING_CONFIDENCE = 0.65
 PERSON_CONFIDENCE = 0.65
+ANIMAL_CONFIDENCE = 0.65
 PERSON_HOLD_SECONDS = 6
 PERSON_REPORT_INTERVAL = 30
 DELIVERY_TIMEOUT = 1.5
@@ -72,7 +73,16 @@ class CandidateFrame:
         if not self.guesses:
             return False
         label, score = self.guesses[0]
-        return score >= PERSON_CONFIDENCE and label.casefold().rsplit(";", 1)[-1] == "human"
+        return score >= PERSON_CONFIDENCE and is_human(label)
+
+    def activity(self):
+        """Return "person", "animal" for anything living but a deer, or None."""
+        if self.is_person():
+            return "person"
+        if not self.guesses or self.confidence > 0:
+            return None
+        label, score = self.guesses[0]
+        return "animal" if score >= ANIMAL_CONFIDENCE and is_animal(label) else None
 
     def log_data(self):
         return {
@@ -93,6 +103,7 @@ class Sightings:
         self.person_candidate = None
         self.person_frames = None
         self.person_reported = None
+        self.activity_candidate = None
 
     def load(self):
         empty = {"active": None, "pending": []}
@@ -112,12 +123,14 @@ class Sightings:
                 temporary.write_text(json.dumps(self.state))
                 temporary.replace(self.path)
 
-    def event(self, kind, observed, confidence=None, trigger_rule=None, frames=()):
+    def event(self, event_id, event_type, observed, *, kind=None, confidence=None, trigger_rule=None, frames=()):
         payload = {
-            "event_id": self.state["active"]["id"],
-            "type": kind,
+            "event_id": event_id,
+            "type": event_type,
             "observed_at": datetime.fromtimestamp(observed, timezone.utc).isoformat(),
         }
+        if kind is not None:
+            payload["kind"] = kind
         if confidence is not None:
             payload["confidence"] = confidence
         if trigger_rule is not None:
@@ -141,13 +154,25 @@ class Sightings:
         self.changed.set()
 
     def finish(self):
+        """End the open deer visit and forget an unconfirmed deer frame."""
         with self.lock:
             self.candidate = None
-            active = self.state["active"]
-            if active:
-                self.event("end", active["seen"])
-                self.state["active"] = None
-                self.save()
+            self.end_visit("active")
+
+    def end_visit(self, slot):
+        """End the visit in "active" (deer) or "activity" (a person or another animal), if one is open."""
+        visit = self.state.get(slot)
+        if visit:
+            self.event(visit["id"], "end", visit["seen"])
+            self.state[slot] = None
+            self.save()
+
+    def end_quiet_visits(self, now):
+        active, activity = self.state["active"], self.state.get("activity")
+        if active and now - active["seen"] >= END_GRACE:
+            self.finish()
+        if activity and now - activity["seen"] >= END_GRACE:
+            self.end_visit("activity")
 
     def interrupt(self, now):
         """Forget the unconfirmed frame after a stream gap, keeping an active visit open within the grace period."""
@@ -155,12 +180,11 @@ class Sightings:
             self.candidate = None
             self.person_candidate = None
             self.person_frames = None
-            active = self.state["active"]
-            if active and now - active["seen"] >= END_GRACE:
-                self.finish()
+            self.activity_candidate = None
+            self.end_quiet_visits(now)
 
     def observe(self, observed, confidence, prediction=None, pixels=None):
-        """Feed one classified frame. Returns (event_id, frames) when it confirms a new sighting, otherwise None."""
+        """Feed one classified frame. Returns (event_id, frames) when it confirms what a visit is, otherwise None."""
         if confidence is None:
             return
 
@@ -174,44 +198,83 @@ class Sightings:
                     self.report_person(observed)
                 self.person_candidate = current
 
-            active = self.state["active"]
-            if active and observed - active["seen"] >= END_GRACE:
-                self.finish()
-                active = None
+            self.end_quiet_visits(observed)
+            return self.observe_deer(current) or self.observe_activity(current)
 
-            if active:
-                if confidence >= STANDARD_CONFIDENCE:
-                    active["seen"] = observed
-                    self.save()
-                return
+    def observe_deer(self, current):
+        observed, confidence = current.observed, current.confidence
+        active = self.state["active"]
+        if active:
+            if confidence >= STANDARD_CONFIDENCE:
+                active["seen"] = observed
+                self.save()
+            return
 
-            previous = self.candidate
-            self.candidate = None
-            if confidence < SUPPORTING_CONFIDENCE:
-                return
-            self.candidate = current
-            paired = previous is not None and 0 <= observed - previous.observed <= CONFIRMATION_WINDOW
-            if paired and min(previous.confidence, confidence) >= STANDARD_CONFIDENCE:
-                frames, trigger_rule = (previous, current), "two_at_75"
-            elif paired and max(previous.confidence, confidence) >= STRONG_CONFIDENCE:
-                frames, trigger_rule = (previous, current), "one_at_85_one_at_65"
-            elif confidence >= SINGLE_FRAME_CONFIDENCE:
-                frames, trigger_rule = (current,), "one_at_90"
-            else:
-                return
+        previous = self.candidate
+        self.candidate = None
+        if confidence < SUPPORTING_CONFIDENCE:
+            return
+        self.candidate = current
+        paired = previous is not None and 0 <= observed - previous.observed <= CONFIRMATION_WINDOW
+        if paired and min(previous.confidence, confidence) >= STANDARD_CONFIDENCE:
+            frames, trigger_rule = (previous, current), "two_at_75"
+        elif paired and max(previous.confidence, confidence) >= STRONG_CONFIDENCE:
+            frames, trigger_rule = (previous, current), "one_at_85_one_at_65"
+        elif confidence >= SINGLE_FRAME_CONFIDENCE:
+            frames, trigger_rule = (current,), "one_at_90"
+        else:
+            return
 
-            if self.person_frames is not None and 0 <= observed - self.person_frames[-1].observed <= PERSON_HOLD_SECONDS:
-                self.candidate = None
-                self.log_confirmation(frames, trigger_rule, "deer_sighting_blocked_person", person_frames=self.person_frames)
-                return
+        self.candidate = None
+        if self.person_frames is not None and 0 <= observed - self.person_frames[-1].observed <= PERSON_HOLD_SECONDS:
+            self.log_confirmation(frames, trigger_rule, "deer_sighting_blocked_person", person_frames=self.person_frames)
+            return
 
-            self.candidate = None
-            event_id = str(uuid4())
-            self.state["active"] = {"id": event_id, "seen": observed}
-            self.event("start", frames[0].observed, max(frame.confidence for frame in frames), trigger_rule, frames)
+        confirmed = self.start_visit("deer", frames, max(frame.confidence for frame in frames), trigger_rule)
+        self.log_confirmation(frames, trigger_rule, "deer_sighting_triggered", confirmed[0])
+        return confirmed
+
+    def observe_activity(self, current):
+        """Follow people and other animals.
+
+        Animals are ignored while a deer or person is around, because SpeciesNet often misreads those as other animals.
+        """
+        activity = self.state.get("activity")
+        kind = current.activity()
+        if kind == "animal" and (self.state["active"] or (activity and activity["kind"] == "person")):
+            return
+        if kind is None:
+            return
+        if activity and activity["kind"] == kind:
+            activity["seen"] = current.observed
             self.save()
-            self.log_confirmation(frames, trigger_rule, "deer_sighting_triggered", event_id)
-            return event_id, frames
+            return
+
+        previous = self.activity_candidate
+        self.activity_candidate = current
+        if previous is None or previous.activity() != kind or not 0 <= current.observed - previous.observed <= CONFIRMATION_WINDOW:
+            return
+
+        self.activity_candidate = None
+        frames = (previous, current)
+        return self.start_visit(kind, frames, max(frame.guesses[0][1] for frame in frames), "two_at_65")
+
+    def start_visit(self, kind, frames, confidence, trigger_rule):
+        """Queue a start event. An open animal visit that turns out to be a deer or person keeps its event ID."""
+        activity = self.state.get("activity")
+        if activity and activity["kind"] == "animal":
+            event_id = activity["id"]
+            self.state["activity"] = None
+        else:
+            event_id = str(uuid4())
+        slot = "active" if kind == "deer" else "activity"
+        self.state[slot] = {"id": event_id, "kind": kind, "seen": frames[-1].observed}
+        self.event(
+            event_id, "start", frames[0].observed,
+            kind=kind, confidence=confidence, trigger_rule=trigger_rule, frames=frames,
+        )
+        self.save()
+        return event_id, frames
 
     def log_confirmation(self, frames, trigger_rule, event, event_id=None, *, person_frames=None):
         record = {
@@ -398,7 +461,7 @@ def sighting_frames_root(state_file):
 
 
 def training_frames(state_file, camera):
-    """Keep animal and empty-scene photos next to the detector state unless DEER_TRAINING_FRAMES=off."""
+    """Keep animal, people and empty-scene photos next to the detector state unless DEER_TRAINING_FRAMES=off."""
     if os.environ.get("DEER_TRAINING_FRAMES", "on").casefold() == "off":
         return None
     budget = float(os.environ.get("DEER_TRAINING_FRAMES_BUDGET_GB", "5")) * 1024 ** 3

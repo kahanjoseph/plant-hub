@@ -29,8 +29,11 @@ use Laravel\Mcp\Server\Attributes\Version;
     sighting as "confirmed" or "false-positive". Clips are saved video of each sighting; the camera archive keeps only
     the last 48 hours, so missed deer can be recorded only within that window.
 
-    Training photos are frames the detector kept to train a better deer model, sorted by SpeciesNet into deer, animal or
-    empty. Deer photos are kept at a very low score on purpose, so many are wrong. Labels saved with
+    Visits by people and other animals are recorded too, with kind "person" or "animal". They never alert or turn on
+    the fence.
+
+    Training photos are frames the detector kept to train a better deer model, sorted by SpeciesNet into deer, person,
+    animal or empty. Deer photos are kept at a very low score on purpose, so many are wrong. Labels saved with
     label-training-frames record what a photo really shows and outlive the photo itself.
 
     All times are UTC ISO 8601.

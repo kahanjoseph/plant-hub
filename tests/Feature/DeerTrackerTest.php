@@ -370,3 +370,69 @@ it('serves a saved clip after the archive expires and deletes only the clip on r
         File::deleteDirectory($directory);
     }
 });
+
+it('lists every kind of sighting and filters by one', function (): void {
+    Http::fake(['http://127.0.0.1:19996/list*' => Http::response([])]);
+    $camera = DeerCamera::factory()->create();
+    DeerSighting::factory()->for($camera, 'camera')->count(3)->sequence(['kind' => 'deer'], ['kind' => 'person'], ['kind' => 'animal'])->create();
+    $this->actingAs(User::factory()->create())->withoutVite();
+
+    $this->get(route('deer.index'))->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('kind', null)->has('sightings.data', 3));
+    $this->get(route('deer.index', ['kind' => 'person']))->assertInertia(fn (AssertableInertia $page) => $page
+        ->where('kind', 'person')->has('sightings.data', 1)->where('sightings.data.0.kind', 'person'));
+});
+
+it('keeps the filter when paging through sightings', function (): void {
+    Http::fake(['http://127.0.0.1:19996/list*' => Http::response([])]);
+    DeerSighting::factory()->for(DeerCamera::factory(), 'camera')->count(21)->create(['kind' => 'animal']);
+
+    $this->actingAs(User::factory()->create())->withoutVite()->get(route('deer.index', ['kind' => 'animal']))
+        ->assertInertia(fn (AssertableInertia $page) => $page
+            ->where('sightings.next_page_url', fn (string $url): bool => str_contains($url, 'kind=animal')));
+});
+
+it('can change the type of any sighting', function (string $from, string $to, string $status, string $expectedStatus): void {
+    $sighting = DeerSighting::factory()->create(['kind' => $from, 'review_status' => $status]);
+
+    $this->actingAs(User::factory()->create())
+        ->patch(route('deer.review', $sighting), ['review_status' => 'confirmed', 'kind' => $to])->assertRedirect();
+
+    expect($sighting->refresh())->kind->toBe($to)->review_status->toBe($expectedStatus);
+})->with([
+    'an animal to a deer' => ['animal', 'deer', 'unreviewed', 'confirmed'],
+    'a deer to a person' => ['deer', 'person', 'unreviewed', 'confirmed'],
+    'a false alarm to an animal' => ['deer', 'animal', 'false-positive', 'confirmed'],
+    'one entered by hand' => ['deer', 'person', 'manual', 'manual'],
+]);
+
+it('drops the oldest clip of a person, never a deer, when those clips fill their share', function (): void {
+    $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'deer-'.Str::uuid();
+    config(['deer.clips_path' => $directory, 'deer.reserve_bytes' => 0, 'deer.activity_clip_budget_bytes' => 100]);
+    $camera = DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    [$deer, $oldest, $newer] = DeerSighting::factory()->for($camera, 'camera')->count(3)->sequence(
+        ['kind' => 'deer', 'started_at' => '2026-12-01 01:00:00'],
+        ['kind' => 'person', 'started_at' => '2026-12-02 01:00:00'],
+        ['kind' => 'animal', 'started_at' => '2026-12-03 01:00:00'],
+    )->create(['clip_status' => 'ready', 'clip_bytes' => 60])->all();
+    $sighting = DeerSighting::factory()->for($camera, 'camera')->create([
+        'kind' => 'person', 'started_at' => '2026-12-06 06:38:56', 'ended_at' => '2026-12-06 06:40:51',
+    ]);
+    Http::fake(['http://127.0.0.1:19996/list?*' => Http::response([['start' => '2026-12-06T06:38:51Z', 'duration' => 125]])]);
+    Process::fake(function (PendingProcess $process): FakeProcessResult {
+        File::put($process->command[array_key_last($process->command)], 'MP4');
+
+        return Process::result();
+    });
+
+    try {
+        (new SaveDeerClip($sighting->id))->handle(app(Archive::class));
+
+        expect($oldest->refresh()->clip_status)->toBe('deleted')
+            ->and($newer->refresh()->clip_status)->toBe('ready')
+            ->and($deer->refresh()->clip_status)->toBe('ready')
+            ->and($sighting->refresh()->clip_status)->toBe('ready');
+    } finally {
+        File::deleteDirectory($directory);
+    }
+});

@@ -35,7 +35,7 @@ class RunDeerDeterrent implements ShouldQueue
 
         $sighting = DeerSighting::query()->with('camera')->find($this->sightingId);
         if ($sighting === null || $sighting->ended_at !== null || $sighting->camera->stream_key !== CameraControls::STREAM_KEY
-            || $sighting->event_id === null || $sighting->review_status === 'false-positive' || ! Deterrent::isFresh($sighting->started_at)) {
+            || $sighting->event_id === null || $sighting->review_status === 'false-positive' || ! Deterrent::isFresh($sighting->triggeredAt())) {
             return;
         }
 
@@ -46,7 +46,7 @@ class RunDeerDeterrent implements ShouldQueue
 
         try {
             $camera->restoreDeterrentSettings();
-            if (Deterrent::armedSession() !== $this->armingSession || ! Deterrent::isFresh($sighting->started_at)
+            if (Deterrent::armedSession() !== $this->armingSession || ! Deterrent::isFresh($sighting->triggeredAt())
                 || ! Cache::add('deer:deterrent:sighting:'.$this->sightingId, true, 60)) {
                 return;
             }

@@ -16,6 +16,13 @@ import {
     DialogTitle,
     DialogTrigger,
 } from '@/components/ui/dialog';
+import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+} from '@/components/ui/select';
 import { recordingTime } from '@/lib/archive-review';
 import { percent, speciesName } from '@/lib/species';
 import { clip, deleteClip, frame as frameImage, review } from '@/routes/deer';
@@ -27,12 +34,14 @@ type SightingFrame = {
     guesses: { label: string; score: number }[];
     has_image: boolean;
 };
+export type SightingKind = 'deer' | 'person' | 'animal';
 export type Sighting = {
     id: number;
+    kind: SightingKind;
     started_at: string;
     ended_at: string | null;
     confidence: number | null;
-    trigger_rule: 'two_at_75' | 'one_at_85_one_at_65' | 'one_at_90' | null;
+    trigger_rule: keyof typeof triggerRules | null;
     review_status: string;
     alert_status: string;
     clip_status: string;
@@ -44,22 +53,29 @@ type Props = {
     onOpenArchive: (sighting: Sighting) => void;
 };
 
+export const kindNames: Record<SightingKind, string> = {
+    deer: 'Deer',
+    person: 'Person',
+    animal: 'Other animal',
+};
 const reviewBadges: Record<
     string,
     { label: string; variant: 'default' | 'secondary' | 'outline' }
 > = {
     unreviewed: { label: 'Needs review', variant: 'default' },
-    confirmed: { label: 'Deer', variant: 'secondary' },
+    confirmed: { label: 'Confirmed', variant: 'secondary' },
     'false-positive': { label: 'False alarm', variant: 'outline' },
     manual: { label: 'Added by hand', variant: 'secondary' },
 };
 const triggerRules = {
+    two_at_65: 'Two frames at 65% or higher',
     two_at_75: 'Two frames at 75% or higher',
     one_at_85_one_at_65: 'One frame at 85% or higher and one at 65% or higher',
     one_at_90: 'One frame at 90% or higher',
 };
+const FALSE_ALARM = 'false-alarm';
 const clipMessages: Record<string, string> = {
-    waiting: 'The clip is saved once the deer leaves.',
+    waiting: 'The clip is saved once the visit ends.',
     pending: 'The clip is being saved.',
     deleted: 'The clip was deleted.',
     'no-space': 'There was no storage left for this clip.',
@@ -117,10 +133,11 @@ export function SightingAccordion({
                                     </span>{' '}
                                     {timeFormat.format(started)}
                                 </span>
+                                <span>{kindNames[sighting.kind]}</span>
                                 <span className="font-normal text-muted-foreground">
                                     {duration(sighting)}
                                     {sighting.confidence !== null &&
-                                        ` · ${percent(sighting.confidence)} deer`}
+                                        ` · ${percent(sighting.confidence)} sure`}
                                 </span>
                                 <Badge
                                     variant={status?.variant ?? 'outline'}
@@ -168,13 +185,15 @@ function SightingDetails({
                 ? triggerRules[sighting.trigger_rule]
                 : 'Not recorded',
         ],
-        ['Alert', sighting.alert_status],
+        ...(sighting.kind === 'deer' ? [['Alert', sighting.alert_status]] : []),
     ];
 
-    function setReview(reviewStatus: 'confirmed' | 'false-positive') {
+    function setType(type: string) {
         router.patch(
             review.url(sighting.id),
-            { review_status: reviewStatus },
+            type === FALSE_ALARM
+                ? { review_status: 'false-positive' }
+                : { review_status: 'confirmed', kind: type },
             { preserveScroll: true, preserveState: true },
         );
     }
@@ -188,7 +207,7 @@ function SightingDetails({
                     playsInline
                     preload="metadata"
                     className="aspect-video w-full rounded-md bg-black"
-                    aria-label="Saved deer clip"
+                    aria-label="Saved clip"
                 />
             ) : (
                 <p className="rounded-md bg-muted p-4 text-muted-foreground">
@@ -227,22 +246,34 @@ function SightingDetails({
             </dl>
 
             <div className="flex flex-wrap gap-2">
-                {sighting.review_status !== 'manual' && (
-                    <>
-                        {sighting.review_status !== 'confirmed' && (
-                            <Button onClick={() => setReview('confirmed')}>
-                                It’s a deer
-                            </Button>
-                        )}
-                        {sighting.review_status !== 'false-positive' && (
-                            <Button
-                                variant="outline"
-                                onClick={() => setReview('false-positive')}
-                            >
+                <Select
+                    value={
+                        sighting.review_status === 'false-positive'
+                            ? FALSE_ALARM
+                            : sighting.kind
+                    }
+                    onValueChange={setType}
+                >
+                    <SelectTrigger className="w-44" aria-label="Type">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        {Object.entries(kindNames).map(([value, name]) => (
+                            <SelectItem key={value} value={value}>
+                                {name}
+                            </SelectItem>
+                        ))}
+                        {sighting.review_status !== 'manual' && (
+                            <SelectItem value={FALSE_ALARM}>
                                 False alarm
-                            </Button>
+                            </SelectItem>
                         )}
-                    </>
+                    </SelectContent>
+                </Select>
+                {sighting.review_status === 'unreviewed' && (
+                    <Button onClick={() => setType(sighting.kind)}>
+                        Confirm
+                    </Button>
                 )}
                 {onOpenArchive && (
                     <Button variant="outline" onClick={onOpenArchive}>

@@ -22,7 +22,7 @@ class SendDeerAlert implements ShouldQueue
         $token = config('deer.telegram.token');
         $chat = config('deer.telegram.chat_id');
 
-        $canSend = $sighting->ended_at === null && $sighting->started_at->gte(now()->subSeconds(10))
+        $canSend = $sighting->ended_at === null && $sighting->triggeredAt()->gte(now()->subSeconds(10))
             && config()->boolean('deer.telegram.enabled') && is_string($token) && $token !== ''
             && filled($chat);
 
@@ -38,7 +38,7 @@ class SendDeerAlert implements ShouldQueue
                 ->post('https://api.telegram.org/bot'.$token.'/sendMessage', [
                     'chat_id' => $chat,
                     'text' => 'Deer sighting · '.$sighting->camera->name.' · '
-                        .$sighting->started_at->setTimezone('America/New_York')->format('M j, g:i:s A T')
+                        .$sighting->triggeredAt()->setTimezone('America/New_York')->format('M j, g:i:s A T')
                         .' · Sighting #'.$sighting->id,
                 ]);
         } catch (ConnectionException) {

@@ -16,9 +16,9 @@ use Throwable;
  */
 class TrainingFrames
 {
-    public const KINDS = ['deer', 'animal', 'empty'];
+    public const KINDS = ['deer', 'person', 'animal', 'empty'];
 
-    private const FILE_PATTERN = '/^(?<camera>[A-Za-z0-9][A-Za-z0-9_-]*?)_(?<date>\d{8})T\d{6}_\d{3}_(?<kind>deer|animal|empty)\.jpg$/';
+    private const FILE_PATTERN = '/^(?<camera>[A-Za-z0-9][A-Za-z0-9_-]*?)_(?<date>\d{8})T\d{6}_\d{3}_(?<kind>deer|person|animal|empty)\.jpg$/';
 
     private const CAMERA_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9_-]*$/';
 

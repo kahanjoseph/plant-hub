@@ -73,6 +73,16 @@ it('shows a sighting with its clip link and only the training photos taken durin
     }
 });
 
+it('lists only deer unless another kind is asked for', function (): void {
+    [$deer, $person] = DeerSighting::factory()->count(2)->sequence(['kind' => 'deer'], ['kind' => 'person'])->create()->all();
+
+    DeerServer::tool(ListDeerSightings::class, [])->assertStructuredContentCount(1, 'sightings')
+        ->assertStructuredContentPath('sightings.0.id', $deer->id);
+    DeerServer::tool(ListDeerSightings::class, ['kind' => 'person'])->assertStructuredContentCount(1, 'sightings')
+        ->assertStructuredContentPath('sightings.0.id', $person->id);
+    DeerServer::tool(DeerActivitySummary::class, [])->assertStructuredContentPath('total', 1);
+});
+
 it('reports an unknown sighting as an error', function (): void {
     DeerServer::tool(GetDeerSighting::class, ['id' => 999])->assertHasErrors(['There is no deer sighting 999.']);
 });

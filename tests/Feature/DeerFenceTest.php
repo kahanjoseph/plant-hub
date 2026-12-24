@@ -1,7 +1,9 @@
 <?php
 
 use App\Deer\Fence;
+use App\Jobs\RunDeerDeterrent;
 use App\Jobs\SaveDeerClip;
+use App\Jobs\SendDeerAlert;
 use App\Jobs\SwitchDeerFence;
 use App\Models\DeerCamera;
 use App\Models\DeerSighting;
@@ -239,4 +241,72 @@ it('fails the off job so it retries when the plug does not confirm', function ()
     expect(fn () => (new SwitchDeerFence(false))->handle(app(Fence::class)))->toThrow(RuntimeException::class);
     expect((new SwitchDeerFence(false))->tries)->toBe(24);
     Http::assertSent(fn (Request $request): bool => $request->url() === 'http://192.0.2.49/cm?cmnd=Power%20Off');
+});
+
+it('records people and other animals without turning on the fence, the deterrent or an alert', function (string $kind): void {
+    Bus::fake();
+    config(['deer.telegram.enabled' => true]);
+    DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    travelToLocal('2026-12-20 23:00');
+    $visit = deerEvent('start', ['kind' => $kind, 'trigger_rule' => 'two_at_65']);
+
+    $this->withToken('test-token')->postJson(route('deer.events'), $visit)->assertNoContent();
+    $this->postJson(route('deer.events'), [...$visit, 'type' => 'end'])->assertNoContent();
+
+    expect(DeerSighting::sole())->kind->toBe($kind)->alert_status->toBe('skipped')->clip_status->toBe('pending');
+    Bus::assertDispatchedTimes(SaveDeerClip::class, 1);
+    Bus::assertNotDispatched(SwitchDeerFence::class);
+    Bus::assertNotDispatched(SendDeerAlert::class);
+    Bus::assertNotDispatched(RunDeerDeterrent::class);
+})->with(['person', 'animal']);
+
+it('triggers once when an open animal visit turns out to be a deer', function (): void {
+    Bus::fake([SaveDeerClip::class, SendDeerAlert::class]);
+    Http::fake([
+        '192.0.2.49/cm?cmnd=PulseTime1*' => Http::response(['PulseTime1' => ['Set' => 220, 'Remaining' => 220]]),
+        '192.0.2.49/cm?cmnd=Power*' => Http::response(['POWER' => 'ON']),
+    ]);
+    config(['deer.telegram.enabled' => true]);
+    DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    travelToLocal('2026-12-20 23:00');
+    $startedAt = now()->toImmutable();
+    $visit = deerEvent('start', ['kind' => 'animal', 'trigger_rule' => 'two_at_65', 'frames' => [
+        ['observed_at' => now()->toIso8601String(), 'deer_confidence' => 0, 'classifications' => []],
+        ['observed_at' => now()->toIso8601String(), 'deer_confidence' => 0, 'classifications' => []],
+    ]]);
+    $this->withToken('test-token')->postJson(route('deer.events'), $visit)->assertNoContent();
+    Http::assertNothingSent();
+
+    $this->travel(40)->seconds();
+    $deer = [...$visit, 'kind' => 'deer', 'trigger_rule' => 'one_at_90', 'observed_at' => now()->toIso8601String(), 'frames' => [
+        ['observed_at' => now()->toIso8601String(), 'deer_confidence' => 0.95, 'classifications' => []],
+    ]];
+    $this->postJson(route('deer.events'), $deer)->assertNoContent();
+    Http::assertSentCount(2);
+    $this->postJson(route('deer.events'), $deer)->assertNoContent();
+
+    $sighting = DeerSighting::sole();
+    expect($sighting)->kind->toBe('deer')->alert_status->toBe('pending')
+        ->and($sighting->started_at->equalTo($startedAt))->toBeTrue()
+        ->and($sighting->frames()->pluck('deer_confidence')->all())->toBe([0.95]);
+    Bus::assertDispatchedTimes(SendDeerAlert::class, 1);
+    Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), 'Power%20On'));
+});
+
+it('never turns a deer or person sighting into another kind', function (string $kind, string $later): void {
+    Bus::fake();
+    DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+    $visit = deerEvent('start', ['kind' => $kind]);
+
+    $this->withToken('test-token')->postJson(route('deer.events'), $visit)->assertNoContent();
+    $this->postJson(route('deer.events'), [...$visit, 'kind' => $later])->assertNoContent();
+
+    expect(DeerSighting::sole()->kind)->toBe($kind);
+})->with([['deer', 'person'], ['deer', 'animal'], ['person', 'deer']]);
+
+it('rejects a sighting of an unknown kind', function (): void {
+    DeerCamera::factory()->create(['stream_key' => 'camera-01']);
+
+    $this->withToken('test-token')->postJson(route('deer.events'), deerEvent('start', ['kind' => 'ghost']))
+        ->assertUnprocessable()->assertInvalid('kind');
 });

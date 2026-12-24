@@ -38,6 +38,7 @@ class TrainingFramesSummary extends Tool
                 'camera' => $day->first()['camera'],
                 'date' => $day->first()['observed_at']->toDateString(),
                 'deer' => $day->where('kind', 'deer')->count(),
+                'person' => $day->where('kind', 'person')->count(),
                 'animal' => $day->where('kind', 'animal')->count(),
                 'empty' => $day->where('kind', 'empty')->count(),
                 'unlabeled' => $day->reject(fn (array $frame): bool => isset($labels[$frame['file']]))->count(),

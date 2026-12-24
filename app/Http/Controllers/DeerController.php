@@ -9,6 +9,7 @@ use App\Models\DeerSighting;
 use App\Models\DeerSightingFrame;
 use Carbon\CarbonImmutable;
 use GuzzleHttp\Psr7\Utils;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -16,6 +17,7 @@ use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 use Psr\Http\Message\StreamInterface;
@@ -24,18 +26,22 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class DeerController extends Controller
 {
-    public function index(Archive $archive): Response
+    public function index(Request $request, Archive $archive): Response
     {
+        $kind = $request->validate(['kind' => ['nullable', Rule::in(DeerSighting::KINDS)]])['kind'] ?? null;
         $camera = DeerCamera::query()->orderBy('id')->first();
-        $sightings = $camera?->sightings()->with('frames')->latest('started_at')->simplePaginate(20);
+        $sightings = $camera?->sightings()->with('frames')
+            ->when($kind, fn (Builder $query, string $kind): Builder => $query->where('kind', $kind))
+            ->latest('started_at')->simplePaginate(20)->withQueryString();
 
         return Inertia::render('deer/Index', [
             'camera' => $camera?->only('id', 'name'),
             'canTestCamera' => CameraControls::configured() && Gate::allows('control-deer-camera'),
             'archive' => $camera === null ? [] : $archive->ranges($camera, now()->toImmutable()->subHours(48)),
+            'kind' => $kind,
             'sightings' => $sightings?->through(fn (DeerSighting $sighting): array => [
                 ...$sighting->only([
-                    'id', 'started_at', 'ended_at', 'confidence', 'trigger_rule', 'review_status', 'alert_status', 'clip_status',
+                    'id', 'kind', 'started_at', 'ended_at', 'confidence', 'trigger_rule', 'review_status', 'alert_status', 'clip_status',
                 ]),
                 'frames' => $sighting->frames->map(fn (DeerSightingFrame $frame): array => [
                     ...$frame->only('position', 'observed_at', 'deer_confidence', 'guesses'),
@@ -50,7 +56,7 @@ class DeerController extends Controller
     public function foobar(Archive $archive): Response
     {
         $camera = DeerCamera::query()->orderBy('id')->first();
-        $sightings = $camera?->sightings()->latest('started_at')->simplePaginate(20);
+        $sightings = $camera?->sightings()->where('kind', 'deer')->latest('started_at')->simplePaginate(20);
 
         return Inertia::render('deer/Foobar', [
             'camera' => $camera?->only('id', 'name'),
@@ -161,8 +167,14 @@ class DeerController extends Controller
 
     public function review(Request $request, DeerSighting $sighting): RedirectResponse
     {
-        $data = $request->validate(['review_status' => ['required', 'in:confirmed,false-positive']]);
-        abort_if($sighting->review_status === 'manual', 422, 'This sighting was entered manually.');
+        $data = $request->validate([
+            'review_status' => ['required', 'in:confirmed,false-positive'],
+            'kind' => ['sometimes', Rule::in(DeerSighting::KINDS)],
+        ]);
+        if ($sighting->review_status === 'manual') {
+            abort_unless(isset($data['kind']), 422, 'Only the type of a sighting entered by hand can change.');
+            unset($data['review_status']);
+        }
         $sighting->update($data);
 
         return back();
