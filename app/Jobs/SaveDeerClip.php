@@ -18,6 +18,8 @@ class SaveDeerClip implements ShouldQueue
 {
     use Queueable;
 
+    private const PADDING_SECONDS = 30;
+
     public int $tries = 5;
 
     public int $timeout = 270;
@@ -56,8 +58,8 @@ class SaveDeerClip implements ShouldQueue
             return;
         }
 
-        $start = $sighting->started_at->subSeconds(5);
-        $end = $sighting->ended_at->addSeconds(5);
+        $start = $sighting->started_at->subSeconds(self::PADDING_SECONDS);
+        $end = $sighting->ended_at->addSeconds(self::PADDING_SECONDS);
         $ranges = $archive->ranges($sighting->camera, $start, $end) ?? [];
 
         foreach ($ranges as $range) {
@@ -71,6 +73,7 @@ class SaveDeerClip implements ShouldQueue
             $clipEnd = $end->min($rangeEnd);
             $duration = max(1, (int) ceil($clipStart->diffInSeconds($clipEnd)));
 
+            $sighting->clip_started_at = $clipStart;
             $this->export($sighting, $archive->url($sighting->camera, $clipStart, $duration));
 
             return;

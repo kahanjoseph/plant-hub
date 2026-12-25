@@ -23,6 +23,32 @@ return [
     'sighting_frames_path' => env('DEER_SIGHTING_FRAMES_PATH', dirname((string) env('DEER_TRAINING_FRAMES_PATH', storage_path('app/private/deer-training-frames'))).'/sighting-frames'),
     'reserve_bytes' => 20 * 1024 ** 3,
     'ffmpeg' => env('DEER_FFMPEG', 'ffmpeg'),
+    'python' => env('DEER_PYTHON', '/var/lib/plants-app/detector/venv/bin/python'),
+
+    /*
+     * Models a saved clip can be run through from the dashboard. Only the live detector triggers anything.
+     * Weights are TorchScript exports; null means SpeciesNet, checked about as often as the live detector manages.
+     */
+    'models' => [
+        'speciesnet' => [
+            'name' => 'Current detector (SpeciesNet)',
+            'weights' => null,
+            'checks_per_second' => 0.5,
+            'confidence' => ['deer' => 0.75, 'person' => 0.65],
+        ],
+        'yard-only-640' => [
+            'name' => 'Yard-only 640',
+            'weights' => app_path('Deer/models/yard-only-640.torchscript'),
+            'checks_per_second' => 2,
+            'confidence' => ['deer' => 0.5, 'person' => 0.5],
+        ],
+        'mixed-640' => [
+            'name' => 'Mixed 640',
+            'weights' => app_path('Deer/models/mixed-640.torchscript'),
+            'checks_per_second' => 2,
+            'confidence' => ['deer' => 0.5, 'person' => 0.5],
+        ],
+    ],
     'telegram' => [
         'enabled' => env('DEER_TELEGRAM_ENABLED', false),
         'token' => env('DEER_TELEGRAM_TOKEN'),

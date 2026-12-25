@@ -19,6 +19,9 @@ class DeerSightingFrame extends Model
     /** @use HasFactory<DeerSightingFrameFactory> */
     use HasFactory;
 
+    /** Keeps the fractions of a second that comparing models depends on. */
+    protected $dateFormat = 'Y-m-d H:i:s.v';
+
     protected $fillable = ['deer_sighting_id', 'position', 'observed_at', 'deer_confidence', 'guesses'];
 
     protected function casts(): array

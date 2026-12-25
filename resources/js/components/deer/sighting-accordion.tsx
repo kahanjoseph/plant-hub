@@ -1,4 +1,6 @@
 import { router } from '@inertiajs/react';
+import { ModelRuns } from '@/components/deer/model-runs';
+import type { ModelRun } from '@/components/deer/model-runs';
 import {
     Accordion,
     AccordionContent,
@@ -46,9 +48,11 @@ export type Sighting = {
     alert_status: string;
     clip_status: string;
     frames: SightingFrame[];
+    model_runs: ModelRun[];
 };
 type Props = {
     sightings: Sighting[];
+    models: Record<string, string>;
     canOpenArchive: (sighting: Sighting) => boolean;
     onOpenArchive: (sighting: Sighting) => void;
 };
@@ -106,6 +110,7 @@ function duration({ started_at, ended_at }: Sighting) {
 
 export function SightingAccordion({
     sightings,
+    models,
     canOpenArchive,
     onOpenArchive,
 }: Props) {
@@ -150,6 +155,7 @@ export function SightingAccordion({
                         <AccordionContent className="flex flex-col gap-6">
                             <SightingDetails
                                 sighting={sighting}
+                                models={models}
                                 onOpenArchive={
                                     canOpenArchive(sighting)
                                         ? () => onOpenArchive(sighting)
@@ -166,9 +172,11 @@ export function SightingAccordion({
 
 function SightingDetails({
     sighting,
+    models,
     onOpenArchive,
 }: {
     sighting: Sighting;
+    models: Record<string, string>;
     onOpenArchive?: () => void;
 }) {
     const details = [
@@ -234,6 +242,11 @@ function SightingDetails({
                         </p>
                     )}
                 </section>
+            )}
+
+            {(sighting.clip_status === 'ready' ||
+                sighting.model_runs.length > 0) && (
+                <ModelRuns sighting={sighting} models={models} />
             )}
 
             <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">

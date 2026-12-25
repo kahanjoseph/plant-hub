@@ -36,6 +36,7 @@ type Props = {
     canTestCamera: boolean;
     archive: RecordedInterval[] | null;
     kind: SightingKind | null;
+    models: Record<string, string>;
     sightings: {
         data: Sighting[];
         next_page_url: string | null;
@@ -52,6 +53,7 @@ export default function DeerIndex({
     canTestCamera,
     archive: recordings,
     kind,
+    models,
     sightings,
     clipUsedBytes,
     clipBudgetBytes,
@@ -210,6 +212,7 @@ export default function DeerIndex({
                 {sightings?.data.length ? (
                     <SightingAccordion
                         sightings={sightings.data}
+                        models={models}
                         canOpenArchive={isInArchive}
                         onOpenArchive={openArchive}
                     />

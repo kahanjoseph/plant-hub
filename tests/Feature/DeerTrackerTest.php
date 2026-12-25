@@ -339,6 +339,7 @@ it('saves a sighting clip by copying the archived camera video', function (): vo
             'clip_status' => 'ready',
             'clip_bytes' => strlen($media),
         ]);
+        expect($sighting->refresh()->clipStartedAt()->toIso8601String())->toBe('2026-12-06T06:38:51+00:00');
         expect(File::get($sighting->clipPath()))->toBe($media);
     } finally {
         File::deleteDirectory($directory);

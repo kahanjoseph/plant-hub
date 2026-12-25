@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Deer\Archive;
 use App\Deer\CameraControls;
+use App\Jobs\RunDeerModel;
 use App\Models\DeerCamera;
+use App\Models\DeerModelRun;
 use App\Models\DeerSighting;
 use App\Models\DeerSightingFrame;
 use Carbon\CarbonImmutable;
@@ -30,7 +32,7 @@ class DeerController extends Controller
     {
         $kind = $request->validate(['kind' => ['nullable', Rule::in(DeerSighting::KINDS)]])['kind'] ?? null;
         $camera = DeerCamera::query()->orderBy('id')->first();
-        $sightings = $camera?->sightings()->with('frames')
+        $sightings = $camera?->sightings()->with(['frames', 'modelRuns'])
             ->when($kind, fn (Builder $query, string $kind): Builder => $query->where('kind', $kind))
             ->latest('started_at')->simplePaginate(20)->withQueryString();
 
@@ -39,6 +41,7 @@ class DeerController extends Controller
             'canTestCamera' => CameraControls::configured() && Gate::allows('control-deer-camera'),
             'archive' => $camera === null ? [] : $archive->ranges($camera, now()->toImmutable()->subHours(48)),
             'kind' => $kind,
+            'models' => array_map(fn (array $model): string => $model['name'], config()->array('deer.models')),
             'sightings' => $sightings?->through(fn (DeerSighting $sighting): array => [
                 ...$sighting->only([
                     'id', 'kind', 'started_at', 'ended_at', 'confidence', 'trigger_rule', 'review_status', 'alert_status', 'clip_status',
@@ -47,6 +50,9 @@ class DeerController extends Controller
                     ...$frame->only('position', 'observed_at', 'deer_confidence', 'guesses'),
                     'has_image' => is_file($frame->setRelation('sighting', $sighting)->imagePath()),
                 ]),
+                'model_runs' => $sighting->modelRuns->map(fn (DeerModelRun $run): array => $run->only(
+                    'model', 'status', 'fps', 'first_deer_at', 'deer_confidence', 'first_person_at', 'person_confidence',
+                )),
             ]),
             'clipUsedBytes' => (int) DeerSighting::query()->sum('clip_bytes'),
             'clipBudgetBytes' => config()->integer('deer.clip_budget_bytes'),
@@ -176,6 +182,20 @@ class DeerController extends Controller
             unset($data['review_status']);
         }
         $sighting->update($data);
+
+        return back();
+    }
+
+    public function runModel(Request $request, DeerSighting $sighting): RedirectResponse
+    {
+        $data = $request->validate(['model' => ['required', 'string', Rule::in(array_keys(config()->array('deer.models')))]]);
+        abort_unless($sighting->clip_status === 'ready', 409, 'This sighting has no saved clip.');
+
+        $run = $sighting->modelRuns()->firstOrNew(['model' => $data['model']]);
+        if (! in_array($run->status, ['pending', 'running'], true)) {
+            $run->fill(['status' => 'pending'])->save();
+            RunDeerModel::dispatch($run->id);
+        }
 
         return back();
     }

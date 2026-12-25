@@ -36,6 +36,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::get('/training-photos/{file}', [DeerTrainingPhotoController::class, 'show'])->name('training-photo');
         Route::post('/sightings', [DeerController::class, 'store'])->name('store');
         Route::patch('/sightings/{sighting}', [DeerController::class, 'review'])->name('review');
+        Route::post('/sightings/{sighting}/model-runs', [DeerController::class, 'runModel'])->name('run-model');
         Route::get('/sightings/{sighting}/frames/{frame:position}', [DeerController::class, 'frame'])->name('frame');
         Route::get('/sightings/{sighting}/clip', [DeerController::class, 'clip'])->name('clip');
         Route::delete('/sightings/{sighting}/clip', [DeerController::class, 'deleteClip'])->name('delete-clip');

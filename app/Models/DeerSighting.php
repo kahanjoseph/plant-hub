@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\File;
 /**
  * @property CarbonImmutable $started_at
  * @property CarbonImmutable|null $ended_at
+ * @property CarbonImmutable|null $clip_started_at
  */
 class DeerSighting extends Model
 {
@@ -27,7 +28,7 @@ class DeerSighting extends Model
 
     protected $fillable = [
         'deer_camera_id', 'kind', 'event_id', 'started_at', 'ended_at', 'confidence', 'trigger_rule',
-        'review_status', 'alert_status', 'clip_status', 'clip_bytes',
+        'review_status', 'alert_status', 'clip_status', 'clip_bytes', 'clip_started_at',
     ];
 
     protected function casts(): array
@@ -37,6 +38,7 @@ class DeerSighting extends Model
             'ended_at' => 'immutable_datetime',
             'confidence' => 'float',
             'clip_bytes' => 'integer',
+            'clip_started_at' => 'immutable_datetime',
         ];
     }
 
@@ -62,6 +64,20 @@ class DeerSighting extends Model
     public function triggeredAt(): CarbonImmutable
     {
         return $this->frames()->first()->observed_at ?? $this->started_at;
+    }
+
+    /** @return HasMany<DeerModelRun, $this> */
+    public function modelRuns(): HasMany
+    {
+        return $this->hasMany(DeerModelRun::class)->orderBy('id');
+    }
+
+    /**
+     * When the clip's first frame was recorded. Clips saved before this was stored began 5 seconds before the sighting.
+     */
+    public function clipStartedAt(): CarbonImmutable
+    {
+        return $this->clip_started_at ?? $this->started_at->subSeconds(5);
     }
 
     public function clipPath(): string
